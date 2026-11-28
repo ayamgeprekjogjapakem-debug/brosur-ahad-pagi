@@ -9,11 +9,12 @@ export interface ResolvedUserAccess {
 }
 
 /**
- * Mengambil role & status aktif user dari tabel profiles menggunakan Admin Client
- * (aman dari RLS) dengan fallback email, user_metadata, dan daftar master superadmin.
+ * Mengambil role & status aktif user dari tabel profiles (sumber utama/authoritative)
+ * menggunakan Admin Client agar bebas RLS. Fallback ke user_metadata & master email
+ * hanya jika baris profile belum ada di database.
  */
 export async function resolveServerUserAccess(user: User): Promise<ResolvedUserAccess> {
-  const isMaster = isMasterSuperAdminEmail(user.email);
+  const isMasterFallback = isMasterSuperAdminEmail(user.email);
   let profile: { role?: string | null; is_active?: boolean | null } | null = null;
 
   try {
@@ -38,12 +39,23 @@ export async function resolveServerUserAccess(user: User): Promise<ResolvedUserA
     console.warn('Warning resolving profile via admin client:', err);
   }
 
-  const rawRole = isMaster
-    ? 'superadmin'
-    : (profile?.role || (user.user_metadata?.role as string) || 'user');
+  // Prioritas 1: role eksplisit di tabel public.profiles
+  if (profile?.role) {
+    return {
+      role: normalizeRole(profile.role),
+      rawRole: profile.role,
+      isActive: profile.is_active !== false,
+    };
+  }
 
-  const role: AppRole = isMaster ? 'superadmin' : normalizeRole(rawRole);
-  const isActive = isMaster || (profile ? profile.is_active !== false : true);
+  // Prioritas 2: metadata auth.users atau fallback email master (jika profile belum ada)
+  const rawRole = isMasterFallback
+    ? 'super-admin'
+    : ((user.user_metadata?.role as string) || 'user');
 
-  return { role, rawRole, isActive };
+  return {
+    role: normalizeRole(rawRole),
+    rawRole,
+    isActive: profile ? profile.is_active !== false : true,
+  };
 }

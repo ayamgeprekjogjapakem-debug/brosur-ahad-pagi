@@ -19,33 +19,46 @@ export default function LoginPage() {
   const supabase = createClient();
 
   const resolveClientRole = async (user: any) => {
-    if (isMasterSuperAdminEmail(user?.email)) {
-      return 'superadmin' as const;
-    }
-
-    let rawRole: unknown = user?.user_metadata?.role;
+    let rawRole: unknown = null;
 
     const { data: profile } = await supabase
       .from('profiles')
-      .select('role')
+      .select('role, is_active')
       .eq('id', user.id)
       .maybeSingle();
 
-    if (profile?.role) {
-      rawRole = profile.role;
+    if (profile) {
+      if (profile.is_active === false) return 'user' as const;
+      if (profile.role) rawRole = profile.role;
     } else if (user?.email) {
       const { data: profileByEmail } = await supabase
         .from('profiles')
-        .select('role')
+        .select('role, is_active')
         .eq('email', user.email)
         .maybeSingle();
-      if (profileByEmail?.role) rawRole = profileByEmail.role;
+      if (profileByEmail) {
+        if (profileByEmail.is_active === false) return 'user' as const;
+        if (profileByEmail.role) rawRole = profileByEmail.role;
+      }
+    }
+
+    if (!rawRole) {
+      rawRole = isMasterSuperAdminEmail(user?.email)
+        ? 'super-admin'
+        : user?.user_metadata?.role;
     }
 
     return normalizeRole(rawRole);
   };
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('error') === 'unauthorized') {
+        setError('Akun Anda tidak memiliki akses Admin atau Super Admin, atau akun belum aktif.');
+      }
+    }
+
     const checkActiveSession = async () => {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user) {
@@ -89,7 +102,8 @@ export default function LoginPage() {
       const role = await resolveClientRole(data.user);
       const target = getHomePathForRole(role);
       if (target) {
-        router.push(target);
+        router.replace(target);
+        router.refresh();
       } else {
         setError('Akun Anda tidak memiliki role Admin maupun Super Admin.');
         await supabase.auth.signOut();

@@ -4,7 +4,6 @@ export const MASTER_SUPERADMIN_EMAILS = [
   'admin@brosurmta.com',
   'r.wariyanto@gmail.com',
   'test_admin@brosur.id',
-  'brosurmta@gmail.com',
 ];
 
 /**
@@ -28,6 +27,12 @@ export function isMasterSuperAdminEmail(email?: string | null): boolean {
   return MASTER_SUPERADMIN_EMAILS.includes(email.trim().toLowerCase());
 }
 
+/**
+ * Aturan rute mutlak:
+ *   - role 'superadmin' (atau 'super-admin') -> '/dashboard'
+ *   - role 'admin'                           -> '/admin'
+ *   - lainnya                                -> null
+ */
 export function getHomePathForRole(role: AppRole): string | null {
   if (role === 'superadmin') return '/dashboard';
   if (role === 'admin') return '/admin';

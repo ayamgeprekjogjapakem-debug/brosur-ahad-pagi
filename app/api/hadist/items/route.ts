@@ -515,7 +515,11 @@ export async function GET(request: NextRequest) {
         .range(from, to);
 
       if (kelompokId && kelompokId !== 'all') {
-        q = q.eq('kelompok_id', kelompokId);
+        if (kelompokId === 'none') {
+          q = q.is('kelompok_id', null);
+        } else {
+          q = q.eq('kelompok_id', kelompokId);
+        }
       }
 
       if (resolvedBrosurId) {
@@ -970,7 +974,10 @@ export async function PUT(request: NextRequest) {
         catatan: catatan?.trim() || null,
       })
       .eq('id', id)
-      .select()
+      .select(`
+        *,
+        kelompok_hadist(id, nama_kelompok, warna_badge)
+      `)
       .single();
 
     if (error) {

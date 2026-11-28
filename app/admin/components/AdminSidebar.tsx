@@ -126,9 +126,6 @@ function AdminSidebarInner() {
         { name: 'Pengaturan Kode Akses', href: '/admin/kode-akses', icon: KeyRound, badge: 'Akses' },
         { name: 'Akun Saya', href: '/admin/akun', icon: User },
         { name: 'Manajemen Akun', href: '/admin/management-akun', icon: UserCog },
-        ...(currentUser?.role === 'super-admin' 
-          ? [{ name: 'Super Admin', href: '/dashboard', icon: ShieldAlert }] 
-          : []),
       ],
     },
   ];
