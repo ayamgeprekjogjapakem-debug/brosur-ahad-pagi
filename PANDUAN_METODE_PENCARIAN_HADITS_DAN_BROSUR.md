@@ -90,7 +90,7 @@ Pada file `hadits_search_results_screen.dart`, sumber data memiliki mekanisme **
    - Tabel `brosur`: Menyimpan 1.500+ naskah brosur offline yang diunduh melalui layar sinkronisasi awal (`InitialSyncScreenV2`).
 2. **Sumber Sekunder: Online REST API (`HadistApiService.dart`)**:
    - Jika SQLite lokal belum menemukan hasil dan HP terhubung ke internet, Flutter menghubungi API Web Next.js:
-     `GET https://pustaka.mta.or.id/api/hadist/items?search={query}&include_brosur=1`
+     `GET https://www.ulilalbab.fun/api/hadist/items?search={query}&include_brosur=1`
    - Hasil yang didapat dari server otomatis disimpan kembali ke SQLite lokal agar saat offline di kemudian hari, pencarian tersebut langsung tersedia tanpa internet.
 
 ### B. Di Aplikasi Web Next.js

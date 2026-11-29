@@ -159,7 +159,7 @@ class HadistSearchResult {
 }
 
 class HadistSearchService {
-  final String baseUrl; // contoh: 'https://pustaka.mta.or.id' atau 'http://10.0.2.2:3000'
+  final String baseUrl; // contoh: 'https://www.ulilalbab.fun' atau 'http://10.0.2.2:3000'
 
   HadistSearchService({required this.baseUrl});
 
