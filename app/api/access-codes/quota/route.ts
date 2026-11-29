@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { formatAccessCode } from '@/utils/accessCodeHelper';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -23,7 +24,8 @@ export async function POST(req: Request) {
     }
 
     const supabase = await createClient();
-    const cleanCode = code.toString().trim().toUpperCase();
+    const rawCleanCode = code.toString().trim().toUpperCase();
+    const cleanCode = formatAccessCode(rawCleanCode);
 
     // 1. Coba gunakan RPC function jika sudah dipasang di database
     const { data: rpcData, error: rpcError } = await supabase.rpc('check_and_consume_ai_quota', {

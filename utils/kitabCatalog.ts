@@ -6,9 +6,22 @@ export interface KitabMeta {
   desc: string;
   rank: number;
   isKutubutTisah: boolean;
+  isQuran?: boolean;
 }
 
 export const KITAB_CATALOG: KitabMeta[] = [
+  // Kategori #0 (Default Paling Atas): Al-Qur'anul Karim
+  {
+    id: 'al-quran',
+    nama: "Al-Qur'an",
+    aliases: ["al-qur'an", 'alquran', 'al quran', 'quran', "qur'an"],
+    title: "Al-Qur'anul Karim (114 Surah)",
+    desc: 'Sumber utama pertama seluruh dalil kajian brosur, lengkap 114 surah urut ayat dengan catatan brosur terkait.',
+    rank: 0,
+    isKutubutTisah: false,
+    isQuran: true,
+  },
+
   // Kutubut Tis'ah (Peringkat 1 - 9)
   { id: 'bukhari', nama: 'Bukhari', aliases: ['bukhari', 'bukhori', 'buchori'], title: 'Shahih Bukhari', desc: 'Kitab paling shahih setelah Al-Qur\'an.', rank: 1, isKutubutTisah: true },
   { id: 'muslim', nama: 'Muslim', aliases: ['muslim'], title: 'Shahih Muslim', desc: 'Kitab shahih kedua terpercaya.', rank: 2, isKutubutTisah: true },
@@ -43,16 +56,38 @@ export function toKitabSlug(name: string): string {
     .replace(/^-+|-+$/g, '') || 'lainnya';
 }
 
-export function resolveKitabFromRawi(rawiKitab: string | null | undefined): {
+export function resolveKitabFromRawi(
+  rawiKitab: string | null | undefined,
+  sumberJenis?: string | null,
+  perawiSumber?: string | null,
+  namaSurat?: string | null
+): {
   slug: string;
   nama: string;
   title: string;
   desc: string;
   rank: number;
   isKutubutTisah: boolean;
+  isQuran: boolean;
 } {
   const raw = (rawiKitab || '').trim();
   const low = raw.toLowerCase();
+  const sj = (sumberJenis || '').trim().toLowerCase();
+  const ps = (perawiSumber || '').trim().toLowerCase();
+  const ns = (namaSurat || '').trim();
+
+  if (sj === 'quran' || ns.length > 0 || low.includes('qur') || /^q\.?s\.?\b/i.test(ps)) {
+    const q = KITAB_CATALOG[0];
+    return {
+      slug: q.id,
+      nama: q.nama,
+      title: q.title,
+      desc: q.desc,
+      rank: 0,
+      isKutubutTisah: false,
+      isQuran: true,
+    };
+  }
 
   if (!raw || low === 'sumber tidak dikenal' || low === '-') {
     return {
@@ -62,6 +97,7 @@ export function resolveKitabFromRawi(rawiKitab: string | null | undefined): {
       desc: 'Riwayat hadits yang nama kitab/perawi mukharijnya belum tercatat.',
       rank: 9999,
       isKutubutTisah: false,
+      isQuran: false,
     };
   }
 
@@ -74,6 +110,7 @@ export function resolveKitabFromRawi(rawiKitab: string | null | undefined): {
       desc: matched.desc,
       rank: matched.rank,
       isKutubutTisah: matched.isKutubutTisah,
+      isQuran: Boolean(matched.isQuran),
     };
   }
 
@@ -85,5 +122,108 @@ export function resolveKitabFromRawi(rawiKitab: string | null | undefined): {
     desc: `Koleksi hadits yang dinisbatkan kepada ${cleanName}.`,
     rank: 500,
     isKutubutTisah: false,
+    isQuran: false,
+  };
+}
+
+export function parsePositiveIntSafe(val: any): number | null {
+  if (val === null || val === undefined) return null;
+  const m = String(val).match(/(\d+)/);
+  if (!m?.[1]) return null;
+  const num = parseInt(m[1], 10);
+  return !isNaN(num) && num > 0 && num <= 2000000000 ? num : null;
+}
+
+export function extractTakhrijNumbers(item: any): { juz: number | null; hal: number | null; no: number | null } {
+  let juz = typeof item.juz_num === 'number' ? item.juz_num : parsePositiveIntSafe(item.juz);
+  let hal = typeof item.halaman_num === 'number' ? item.halaman_num : parsePositiveIntSafe(item.halaman);
+  let no = typeof item.no_hadist_num === 'number' ? item.no_hadist_num : parsePositiveIntSafe(item.no_hadist);
+
+  const sourceStr = `${item.perawi_sumber || ''} ${item.catatan || ''} ${item.terjemahan || ''}`;
+
+  if (juz === null) {
+    const jm = sourceStr.match(/(?:juz|jilid)\s*[:.=]?\s*(\d+)/i);
+    if (jm?.[1]) juz = parsePositiveIntSafe(jm[1]);
+  }
+  if (hal === null) {
+    const hm = sourceStr.match(/(?:hal|hlm|halaman)\.?\s*[:.=]?\s*(\d+)/i);
+    if (hm?.[1]) hal = parsePositiveIntSafe(hm[1]);
+  }
+  if (no === null) {
+    const nm = sourceStr.match(/(?:no|nomor|#)\.?\s*[:=]?\s*(\d+)/i);
+    if (nm?.[1]) no = parsePositiveIntSafe(nm[1]);
+  }
+
+  return { juz, hal, no };
+}
+
+export function normalizeSurahLookupName(name: string): string {
+  return (name || '')
+    .toLowerCase()
+    .replace(/^(qs\.?|q\.?s\.?|surat|surah)\s*/i, '')
+    .replace(/[^a-z]/g, '');
+}
+
+export function extractQuranReference(
+  item: any,
+  surahList?: Array<{ id: number; nama_latin: string }>
+): { surahId: number | null; ayatStart: number | null; ayatEnd: number | null } {
+  let surahId: number | null =
+    typeof item.quran_surah_id === 'number' && item.quran_surah_id >= 1 && item.quran_surah_id <= 114
+      ? item.quran_surah_id
+      : null;
+  let ayatStart: number | null =
+    typeof item.quran_ayat_mulai === 'number' && item.quran_ayat_mulai >= 1
+      ? item.quran_ayat_mulai
+      : null;
+  let ayatEnd: number | null =
+    typeof item.quran_ayat_selesai === 'number' && item.quran_ayat_selesai >= 1
+      ? item.quran_ayat_selesai
+      : null;
+
+  if (surahId && ayatStart) {
+    return { surahId, ayatStart, ayatEnd: ayatEnd || ayatStart };
+  }
+
+  const combined = `${item.no_ayat || ''} ${item.no_hadist || ''} ${item.perawi_sumber || ''} ${item.nama_surat || ''}`;
+  const colonMatch = combined.match(/(\d{1,3})\s*:\s*(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?/);
+  if (colonMatch) {
+    const s = parseInt(colonMatch[1], 10);
+    const a1 = parseInt(colonMatch[2], 10);
+    const a2 = colonMatch[3] ? parseInt(colonMatch[3], 10) : a1;
+    if (s >= 1 && s <= 114) surahId ??= s;
+    if (a1 >= 1) ayatStart ??= a1;
+    if (a2 >= 1) ayatEnd ??= Math.max(a1, a2);
+  }
+
+  if (ayatStart === null) {
+    const numStr = String(item.no_ayat || item.no_hadist || '');
+    const rangeMatch = numStr.match(/(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?/);
+    if (rangeMatch) {
+      ayatStart = parseInt(rangeMatch[1], 10);
+      ayatEnd = rangeMatch[2] ? parseInt(rangeMatch[2], 10) : ayatStart;
+    }
+  }
+
+  if (surahId === null && surahList && surahList.length > 0) {
+    const hay = normalizeSurahLookupName(`${item.nama_surat || ''} ${item.perawi_sumber || ''}`);
+    if (hay) {
+      let bestLen = 0;
+      let bestId: number | null = null;
+      for (const s of surahList) {
+        const key = normalizeSurahLookupName(s.nama_latin);
+        if (key.length >= 3 && hay.includes(key) && key.length > bestLen) {
+          bestLen = key.length;
+          bestId = s.id;
+        }
+      }
+      if (bestId !== null) surahId = bestId;
+    }
+  }
+
+  return {
+    surahId,
+    ayatStart,
+    ayatEnd: ayatStart !== null ? Math.max(ayatStart, ayatEnd ?? ayatStart) : null,
   };
 }

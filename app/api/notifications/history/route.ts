@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { getFcmConfigStatus } from '@/utils/fcm';
 
 export async function GET() {
   try {
@@ -10,11 +11,8 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // Cek konfigurasi Firebase di server
-    const projectId = process.env.FIREBASE_PROJECT_ID;
-    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-    const privateKey = process.env.FIREBASE_PRIVATE_KEY;
-    const isConfigured = Boolean(projectId && clientEmail && privateKey && !privateKey.includes('your-private-key'));
+    // Cek konfigurasi Firebase di server secara terpadu
+    const { configured: isConfigured, projectId, reason } = getFcmConfigStatus();
 
     // Ambil log riwayat dari tabel push_notification_logs
     let logs: any[] = [];
@@ -39,6 +37,7 @@ export async function GET() {
       firebaseConfig: {
         isConfigured,
         projectId: projectId ? `${projectId.substring(0, 4)}***` : null,
+        reason,
       },
       logs,
       recentBrosur: recentBrosur || [],

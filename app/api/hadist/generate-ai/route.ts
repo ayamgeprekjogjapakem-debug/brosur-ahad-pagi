@@ -2,6 +2,8 @@ import { NextResponse, NextRequest } from 'next/server';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { stripArabicHarakat } from '@/utils/searchHelper';
 import { computeContentHash } from '@/utils/contentHash';
+import { resolveOpenAiCompatibleTarget } from '@/utils/aiProvider';
+import { invalidateHadistCaches } from '@/utils/hadistCache';
 
 /**
  * Mengubah HTML / teks mentah brosur menjadi daftar blok paragraf bernomor
@@ -305,19 +307,26 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Ambil token DeepSeek (prioritas utama) atau OpenRouter fallback dari app_settings
-    const { data: settings } = await supabase
-      .from('app_settings')
-      .select('deepseek_token, openrouter_token')
-      .eq('id', 1)
-      .single();
+    // Ambil konfigurasi AI + daftar tema kelompok_hadist aktif secara paralel
+    const [{ data: settings }, { data: activeThemes }] = await Promise.all([
+      supabase.from('app_settings').select('*').eq('id', 1).single(),
+      supabase.from('kelompok_hadist').select('id, nama_kelompok').order('nama_kelompok', { ascending: true }),
+    ]);
 
-    const deepseekKey = (settings?.deepseek_token || process.env.DEEPSEEK_API_KEY || '').trim();
-    const openrouterKey = (settings?.openrouter_token || process.env.OPENROUTER_API_KEY || '').trim();
+    const themeList = (activeThemes || []) as Array<{ id: string; nama_kelompok: string }>;
+    const themeNamesForPrompt = themeList.map((t) => t.nama_kelompok).join(', ');
 
-    if (!deepseekKey && !openrouterKey) {
+    const aiTarget = resolveOpenAiCompatibleTarget(
+      settings,
+      settings?.chat_model?.startsWith('sumopod:')
+        ? settings.chat_model
+        : 'deepseek-chat',
+      'Pustaka MTA Generator'
+    );
+
+    if (!aiTarget) {
       return NextResponse.json(
-        { error: 'Token DeepSeek / AI belum dikonfigurasi di Pengaturan AI (/dashboard/ai-settings).' },
+        { error: 'Token SumoPod / DeepSeek / OpenRouter belum dikonfigurasi di Pengaturan AI (/dashboard/ai-settings).' },
         { status: 400 }
       );
     }
@@ -334,12 +343,15 @@ JANGAN menyalin ulang teks Arab atau terjemahan! Cukup kembalikan ANGKA INDEKS B
       "tipe": "quran" | "hadist",
       "arab_idx": [1],
       "terjemah_idx": [2],
-      "rawi_kitab": "Al-Qur'an (jika ayat) atau nama kitab baku: Bukhari, Muslim, Tirmidzi, Abu Dawud, An-Nasa'i, Ibnu Majah, Ahmad, Malik, Darimi, Al-Baihaqi, Al-Hakim, Thabrani, dll.",
+      "rawi_kitab": "Al-Qur'an (jika ayat) atau nama kitab baku: Bukhari, Muslim, Tirmidzi, Abu Dawud, An-Nasa'i, Ibnu Majah, Ahmad, Malik, Darimi, Al-Baihaqi, Al-Hakim, Thabrani, dll. Jika tidak disebut di teks isi 'Sumber Tidak Dikenal'",
+      "nama_surat": "hanya jika tipe quran, misal: Al-Baqarah (tanpa awalan QS/Surat), kosongkan jika hadist",
+      "no_ayat": "hanya jika tipe quran, misal: '183' atau '183-185', kosongkan jika hadist",
       "juz": "nomor juz jika tertera, kosongkan jika tidak ada",
       "halaman": "nomor halaman jika tertera, kosongkan jika tidak ada",
-      "no_hadist": "nomor hadits atau surat:ayat (misal 2:183 jika Al-Qur'an)",
+      "no_hadist": "nomor hadits (atau 'surah:ayat' jika Al-Qur'an, misal '2:183')",
       "rawi_teratas": "nama sahabat perawi pertama jika tertera di teks (misal: Abu Hurairah RA), kosongkan jika tidak ada",
       "perawi_sumber": "sitasi lengkap seperti di brosur, misal: 'QS. Al-Baqarah : 183' atau 'HR. Bukhari juz 1, hal. 80, no. 12'",
+      "kelompok_nama": "${themeNamesForPrompt ? `pilih satu nama tema yang paling sesuai dari daftar: [${themeNamesForPrompt}]` : 'nama topik/tema singkat'}",
       "catatan": "ringkasan 1 kalimat singkat konteks dalil (opsional)"
     }
   ]
@@ -348,15 +360,13 @@ JANGAN menyalin ulang teks Arab atau terjemahan! Cukup kembalikan ANGKA INDEKS B
 ATURAN KETAT:
 1. arab_idx berisi array angka integer indeks blok teks Arab dalil (misal [1] atau [5, 6], boleh [] jika hanya terjemahan).
 2. terjemah_idx berisi array angka integer indeks blok terjemahan dalil (boleh [] jika hanya Arab). HANYA masukkan blok terjemahan dalil, JANGAN masukkan blok keterangan/uraian/penjelasan ustadz!
-3. JANGAN mengarang indeks di luar daftar blok. Jika tidak ada dalil sama sekali, kembalikan {"items": []}.`;
+3. Bedakan dengan teliti antara Ayat Al-Qur'an (tipe: "quran", wajib isi nama_surat & no_ayat) dan Hadits (tipe: "hadist").
+4. JANGAN mengarang indeks di luar daftar blok. Jika tidak ada dalil sama sekali, kembalikan {"items": []}.`;
 
     const batches = buildBlockBatches(blocks, 11500, 55);
-    const useDeepSeek = Boolean(deepseekKey);
-    const endpoint = useDeepSeek
-      ? 'https://api.deepseek.com/chat/completions'
-      : 'https://openrouter.ai/api/v1/chat/completions';
-    const authHeader = `Bearer ${useDeepSeek ? deepseekKey : openrouterKey}`;
-    const modelName = useDeepSeek ? 'deepseek-chat' : 'deepseek/deepseek-chat';
+    const endpoint = aiTarget.endpointUrl;
+    const aiHeaders = aiTarget.headers;
+    const modelName = aiTarget.model;
 
     const rawList: any[] = [];
     let totalPromptTokens = 0;
@@ -373,11 +383,7 @@ ATURAN KETAT:
       for (let attempt = 1; attempt <= 2; attempt++) {
         const aiRes = await fetch(endpoint, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: authHeader,
-            ...(useDeepSeek ? {} : { 'HTTP-Referer': 'https://pustaka.mta.or.id', 'X-Title': 'Pustaka MTA Generator' }),
-          },
+          headers: aiHeaders,
           body: JSON.stringify({
             model: modelName,
             temperature: 0,
@@ -397,9 +403,18 @@ ATURAN KETAT:
 
         if (!aiRes.ok) {
           const errBody = await aiRes.text();
-          console.error('DeepSeek API Error:', aiRes.status, errBody);
+          let upstreamMsg = '';
+          try {
+            const parsedErr = JSON.parse(errBody);
+            upstreamMsg = parsedErr?.error?.message || parsedErr?.message || '';
+          } catch {
+            upstreamMsg = errBody.slice(0, 200);
+          }
+          console.error(`AI API Error (${aiTarget.provider} / ${modelName}):`, aiRes.status, errBody);
           return NextResponse.json(
-            { error: `Gagal memanggil DeepSeek API (HTTP ${aiRes.status}).` },
+            {
+              error: `Gagal memanggil ${aiTarget.provider === 'sumopod' ? 'SumoPod AI' : 'DeepSeek API'} (HTTP ${aiRes.status}, model: ${modelName})${upstreamMsg ? `: ${upstreamMsg}` : '.'}`,
+            },
             { status: 502 }
           );
         }
@@ -464,14 +479,51 @@ ATURAN KETAT:
       const isQuran =
         it.tipe === 'quran' ||
         (it.rawi_kitab || '').toLowerCase().includes('qur') ||
-        (it.perawi_sumber || '').toLowerCase().startsWith('qs');
+        (it.perawi_sumber || '').toLowerCase().startsWith('qs') ||
+        Boolean((it.nama_surat || '').trim());
 
       const rawiKitab = normalizeRawiKitab(it.rawi_kitab, isQuran);
+
+      let parsedNamaSurat = (it.nama_surat || '').toString().trim() || null;
+      let parsedNoAyat = (it.no_ayat || '').toString().trim() || null;
+      if (isQuran && (!parsedNamaSurat || !parsedNoAyat) && it.perawi_sumber) {
+        const qsMatch = String(it.perawi_sumber).match(/(?:QS\.?|Q\.?S\.?|Surat|Surah)\s*([^:(\d]+?)\s*[:]\s*(\d+(?:\s*[-–]\s*\d+)?)/i);
+        if (qsMatch) {
+          if (!parsedNamaSurat) parsedNamaSurat = qsMatch[1].trim();
+          if (!parsedNoAyat) parsedNoAyat = qsMatch[2].replace(/\s+/g, '').trim();
+        }
+      }
+
+      // Resolve kelompok_id dari output DeepSeek (kelompok_nama) atau pencocokan judul brosur + terjemahan
+      let resolvedKelompokId: string | null = null;
+      if (themeList.length > 0) {
+        const aiTheme = (it.kelompok_nama || '').toString().trim().toLowerCase();
+        if (aiTheme) {
+          const exactTheme = themeList.find((t) => t.nama_kelompok.toLowerCase() === aiTheme);
+          const partialTheme = exactTheme || themeList.find(
+            (t) => t.nama_kelompok.toLowerCase().includes(aiTheme) || aiTheme.includes(t.nama_kelompok.toLowerCase())
+          );
+          if (partialTheme) resolvedKelompokId = partialTheme.id;
+        }
+        if (!resolvedKelompokId) {
+          const hay = `${sourceJudul} ${it.catatan || ''} ${terjemah}`.toLowerCase();
+          for (const t of themeList) {
+            const kws = t.nama_kelompok.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+            if (kws.some((w) => hay.includes(w))) {
+              resolvedKelompokId = t.id;
+              break;
+            }
+          }
+        }
+      }
 
       normalizedItems.push({
         id: `deepseek_${Date.now()}_${normalizedItems.length}`,
         brosur_id,
+        kelompok_id: resolvedKelompokId,
         sumber_jenis: isQuran ? 'quran' : 'hadist',
+        nama_surat: isQuran ? parsedNamaSurat : null,
+        no_ayat: isQuran ? parsedNoAyat : null,
         kutipan_arab: arab,
         kutipan_arab_gundul: arab ? stripArabicHarakat(arab) : '',
         terjemahan: terjemah,
@@ -500,6 +552,10 @@ ATURAN KETAT:
 
       const dbPayload = normalizedItems.map((it: any) => ({
         brosur_id: it.brosur_id,
+        kelompok_id: it.kelompok_id || null,
+        sumber_jenis: it.sumber_jenis || 'hadist',
+        nama_surat: it.nama_surat || null,
+        no_ayat: it.no_ayat || null,
         kutipan_arab: it.kutipan_arab || '-',
         kutipan_arab_gundul: it.kutipan_arab_gundul || null,
         terjemahan: it.terjemahan || null,
@@ -531,6 +587,8 @@ ATURAN KETAT:
         }
       }
 
+      invalidateHadistCaches();
+
       // Simpan hash isi brosur agar tidak perlu digenerate ulang kecuali isinya berubah
       try {
         const { data: existingHashRow } = await supabase
@@ -554,7 +612,12 @@ ATURAN KETAT:
     return NextResponse.json({
       success: true,
       mode: 'block-pointer',
-      provider: useDeepSeek ? 'deepseek-official' : 'openrouter-deepseek',
+      provider:
+        aiTarget.provider === 'sumopod'
+          ? 'sumopod-ai'
+          : aiTarget.provider === 'deepseek'
+            ? 'deepseek-official'
+            : 'openrouter-deepseek',
       blocks_count: blocks.length,
       batches_count: batches.length,
       token_usage: {

@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { createClient } from '@/utils/supabase/client';
 import { Key, Plus, Trash2, CheckCircle2, XCircle, Loader2, Copy, Edit2, X, Save, Search, Clock, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { formatAccessCode } from '@/utils/accessCodeHelper';
+import { formatAccessCode, formatAccessCodeInput, isValidAccessCodeFormat } from '@/utils/accessCodeHelper';
 
 interface AccessCode {
   id: string;
@@ -125,8 +125,8 @@ export default function AccessCodesPage() {
       finalCode = `MTA-${rand}`;
     } else {
       finalCode = formatAccessCode(finalCode);
-      if (!finalCode.includes('-') || finalCode.length < 5) {
-        alert('Format kode akses harus berpola XXX-XXXXXX dan mengandung tanda strip (-), contoh: MTA-123456');
+      if (!isValidAccessCodeFormat(finalCode)) {
+        alert('Format kode akses harus berpola 3 karakter + tanda strip (-) + 2–9 karakter, contoh: MTA-543234');
         setGenerating(false);
         return;
       }
@@ -373,9 +373,9 @@ export default function AccessCodesPage() {
             </label>
             <input
               type="text"
-              placeholder="Kosong = Acak (cth: MTA-XXXXXX)"
+              placeholder="Kosong = Acak (cth: MTA-543234)"
               value={customCodeInput}
-              onChange={(e) => setCustomCodeInput(formatAccessCode(e.target.value))}
+              onChange={(e) => setCustomCodeInput(formatAccessCodeInput(e.target.value, customCodeInput))}
               maxLength={13}
               className="w-full px-3.5 py-2.5 rounded-xl border border-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 text-sm font-mono tracking-wider uppercase bg-zinc-50/50 focus:bg-white transition"
             />
@@ -541,8 +541,8 @@ export default function AccessCodesPage() {
                       <tr key={code.id} className="hover:bg-zinc-50/50 transition-colors">
                         <td className="px-6 py-4">
                           <div className="flex items-center gap-3">
-                            <span className="font-mono font-bold text-lg text-emerald-700 tracking-wide">{code.code}</span>
-                            <button onClick={() => copyToClipboard(code.code)} className="text-zinc-400 hover:text-emerald-600 transition-colors cursor-pointer" title="Salin Kode">
+                            <span className="font-mono font-bold text-lg text-emerald-700 tracking-wide">{formatAccessCode(code.code)}</span>
+                            <button onClick={() => copyToClipboard(formatAccessCode(code.code))} className="text-zinc-400 hover:text-emerald-600 transition-colors cursor-pointer" title="Salin Kode">
                               <Copy className="w-4 h-4" />
                             </button>
                           </div>

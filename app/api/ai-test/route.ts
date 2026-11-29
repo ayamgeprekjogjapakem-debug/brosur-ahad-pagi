@@ -1,12 +1,46 @@
 import { NextResponse } from 'next/server';
+import {
+  DEFAULT_SUMOPOD_BASE_URL,
+  normalizeModelForSumopod,
+  normalizeOpenAiBaseUrl,
+} from '@/utils/aiProvider';
 
 export async function POST(request: Request) {
   try {
-    const { token: rawToken, model, provider } = await request.json();
+    const { token: rawToken, model, provider, baseUrl } = await request.json();
     const token = rawToken?.trim();
 
     if (!token) {
       return NextResponse.json({ success: false, message: 'Token kosong!' }, { status: 400 });
+    }
+
+    if (provider === 'sumopod') {
+      const targetBaseUrl = normalizeOpenAiBaseUrl(baseUrl, DEFAULT_SUMOPOD_BASE_URL);
+      const actualModel = normalizeModelForSumopod(model || 'gpt-4o-mini');
+      const aiRes = await fetch(`${targetBaseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: actualModel,
+          messages: [{ role: 'user', content: 'Say OK' }],
+          max_tokens: 10,
+        }),
+      });
+
+      if (!aiRes.ok) {
+        const errorData = await aiRes.json().catch(() => ({}));
+        return NextResponse.json({
+          success: false,
+          message: `Gagal terhubung ke SumoPod AI (${actualModel}): ${errorData.error?.message || aiRes.statusText}`,
+        });
+      }
+      return NextResponse.json({
+        success: true,
+        message: `Koneksi ke SumoPod AI (${actualModel}) via ${targetBaseUrl} Sukses!`,
+      });
     }
 
     if (provider === 'google') {

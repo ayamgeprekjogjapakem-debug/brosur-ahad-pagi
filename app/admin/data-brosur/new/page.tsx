@@ -283,14 +283,15 @@ function CreateBrosurForm() {
       setErrorMsg(`Gagal menyimpan brosur: ${error.message}`);
       setLoading(false);
     } else {
+      let notifWarning = '';
       if (sendPushNotif) {
         try {
-          await fetch('/api/notifications/send', {
+          const notifRes = await fetch('/api/notifications/send', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               targetType: 'topic',
-              target: 'semua_pengguna',
+              target: 'brosur_baru',
               title: `📖 Brosur Baru: ${judul.trim()}`,
               body: `Telah terbit edisi tahun ${tahun}. Ketuk untuk membaca materi brosur.`,
               screen: 'detail_brosur',
@@ -298,12 +299,25 @@ function CreateBrosurForm() {
               itemId: id,
             }),
           });
-        } catch (notifErr) {
+          const notifJson = await notifRes.json().catch(() => null);
+          if (!notifRes.ok || !notifJson?.success) {
+            notifWarning = notifJson?.error || 'Push notification FCM gagal dikirim.';
+          } else if (notifJson?.mode === 'simulated') {
+            notifWarning =
+              'Brosur tersimpan, namun Push FCM masih mode simulasi (kredensial Firebase Service Account belum disetel).';
+          }
+        } catch (notifErr: any) {
           console.warn('Gagal memicu push notification:', notifErr);
+          notifWarning = notifErr?.message || 'Gagal menghubungi API notifikasi FCM.';
         }
       }
 
-      router.push(`/admin/data-brosur?success=created&title=${encodeURIComponent(judul.trim())}`);
+      const warnQuery = notifWarning
+        ? `&notifWarn=${encodeURIComponent(notifWarning)}`
+        : '';
+      router.push(
+        `/admin/data-brosur?success=created&title=${encodeURIComponent(judul.trim())}${warnQuery}`
+      );
     }
   };
 

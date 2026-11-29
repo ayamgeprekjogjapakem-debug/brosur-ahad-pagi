@@ -4,8 +4,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { createClient } from '@/utils/supabase/client';
 import {
   Bot, Save, Key, Power, Search, Copy, Check, MessageSquare,
-  Plus, Trash2, BookOpen, Brain, Shield, Sparkles, Folder, ToggleLeft, ToggleRight, AlertCircle, RefreshCw
+  Plus, Trash2, BookOpen, Brain, Shield, Sparkles, Folder, ToggleLeft, ToggleRight, AlertCircle, RefreshCw, Globe
 } from 'lucide-react';
+import { DEFAULT_SUMOPOD_BASE_URL } from '@/utils/aiProvider';
 
 type TabType = 'credentials' | 'rules' | 'persona';
 
@@ -31,6 +32,8 @@ export default function AiSettingsPage() {
   const [openrouterToken, setOpenrouterToken] = useState('');
   const [googleAiToken, setGoogleAiToken] = useState('');
   const [deepseekToken, setDeepseekToken] = useState('');
+  const [sumopodToken, setSumopodToken] = useState('');
+  const [sumopodBaseUrl, setSumopodBaseUrl] = useState(DEFAULT_SUMOPOD_BASE_URL);
   const [chatModel, setChatModel] = useState('google/gemini-2.5-flash');
   const [materialModel, setMaterialModel] = useState('google/gemini-2.5-flash');
   const [systemPrompt, setSystemPrompt] = useState('');
@@ -41,6 +44,8 @@ export default function AiSettingsPage() {
     openrouterToken: string;
     googleAiToken: string;
     deepseekToken: string;
+    sumopodToken: string;
+    sumopodBaseUrl: string;
     chatModel: string;
     materialModel: string;
     systemPrompt: string;
@@ -50,6 +55,7 @@ export default function AiSettingsPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [isCopied, setIsCopied] = useState(false);
   const [isDeepseekCopied, setIsDeepseekCopied] = useState(false);
+  const [isSumopodCopied, setIsSumopodCopied] = useState(false);
 
   // Test Connection State
   const [isTesting, setIsTesting] = useState(false);
@@ -113,6 +119,8 @@ export default function AiSettingsPage() {
           openrouterToken: data.openrouter_token || '',
           googleAiToken: data.google_ai_token || '',
           deepseekToken: data.deepseek_token || '',
+          sumopodToken: data.sumopod_token || '',
+          sumopodBaseUrl: data.sumopod_base_url || DEFAULT_SUMOPOD_BASE_URL,
           chatModel: data.chat_model || 'google/gemini-2.5-flash',
           materialModel: data.material_model || 'google/gemini-2.5-flash',
           systemPrompt: data.system_prompt || '',
@@ -121,6 +129,8 @@ export default function AiSettingsPage() {
         setOpenrouterToken(loaded.openrouterToken);
         setGoogleAiToken(loaded.googleAiToken);
         setDeepseekToken(loaded.deepseekToken);
+        setSumopodToken(loaded.sumopodToken);
+        setSumopodBaseUrl(loaded.sumopodBaseUrl);
         setChatModel(loaded.chatModel);
         setMaterialModel(loaded.materialModel);
         setSystemPrompt(loaded.systemPrompt);
@@ -216,10 +226,12 @@ export default function AiSettingsPage() {
       openrouterToken !== initialSettings.openrouterToken ||
       googleAiToken !== initialSettings.googleAiToken ||
       deepseekToken !== initialSettings.deepseekToken ||
+      sumopodToken !== initialSettings.sumopodToken ||
+      sumopodBaseUrl !== initialSettings.sumopodBaseUrl ||
       chatModel !== initialSettings.chatModel ||
       materialModel !== initialSettings.materialModel
     );
-  }, [initialSettings, aiEnabled, openrouterToken, googleAiToken, deepseekToken, chatModel, materialModel]);
+  }, [initialSettings, aiEnabled, openrouterToken, googleAiToken, deepseekToken, sumopodToken, sumopodBaseUrl, chatModel, materialModel]);
 
   // Deteksi apakah ada perubahan pada Tab 3 (Persona & Prompt)
   const isPersonaChanged = useMemo(() => {
@@ -232,11 +244,15 @@ export default function AiSettingsPage() {
     e.preventDefault();
     setIsSaving(true);
 
+    const normalizedSumopodUrl = (sumopodBaseUrl || '').trim() || DEFAULT_SUMOPOD_BASE_URL;
+
     const updatePayload: any = {
       ai_enabled: aiEnabled,
       openrouter_token: openrouterToken,
       google_ai_token: googleAiToken,
       deepseek_token: deepseekToken,
+      sumopod_token: sumopodToken,
+      sumopod_base_url: normalizedSumopodUrl,
       chat_model: chatModel,
       material_model: materialModel,
       system_prompt: systemPrompt,
@@ -248,18 +264,40 @@ export default function AiSettingsPage() {
       .eq('id', 1);
 
     if (error) {
-      // Jika error karena kolom deepseek_token belum dibuat di Supabase
-      if (error.message && (error.message.includes('deepseek_token') || error.message.includes('schema cache'))) {
+      // Fallback jika kolom deepseek_token atau sumopod_* belum dimigrasi di Supabase
+      if (
+        error.message &&
+        (error.message.includes('deepseek_token') ||
+          error.message.includes('sumopod_token') ||
+          error.message.includes('sumopod_base_url') ||
+          error.message.includes('schema cache'))
+      ) {
         const fallbackPayload = { ...updatePayload };
-        delete fallbackPayload.deepseek_token;
+        const missingCols: string[] = [];
+        if (error.message.includes('deepseek_token')) {
+          delete fallbackPayload.deepseek_token;
+          missingCols.push('ADD COLUMN IF NOT EXISTS deepseek_token TEXT');
+        }
+        if (error.message.includes('sumopod') || error.message.includes('schema cache')) {
+          delete fallbackPayload.sumopod_token;
+          delete fallbackPayload.sumopod_base_url;
+          missingCols.push(
+            "ADD COLUMN IF NOT EXISTS sumopod_token TEXT",
+            "ADD COLUMN IF NOT EXISTS sumopod_base_url TEXT DEFAULT 'https://ai.sumopod.com/v1'"
+          );
+        }
         const { error: fbErr } = await supabase.from('app_settings').update(fallbackPayload).eq('id', 1);
         if (!fbErr) {
-          alert('Perhatian: Kolom "deepseek_token" belum ada di tabel Supabase app_settings.\n\nSilakan jalankan SQL migration ini di Supabase SQL Editor:\nALTER TABLE public.app_settings ADD COLUMN IF NOT EXISTS deepseek_token TEXT;\n\nPengaturan lainnya telah berhasil disimpan!');
+          alert(
+            `Perhatian: Kolom baru belum ada di tabel Supabase app_settings.\n\nSilakan jalankan SQL migration ini di Supabase SQL Editor:\nALTER TABLE public.app_settings ${missingCols.join(', ')};\n\nPengaturan lainnya telah berhasil disimpan!`
+          );
           setInitialSettings({
             aiEnabled,
             openrouterToken,
             googleAiToken,
-            deepseekToken: initialSettings?.deepseekToken || '',
+            deepseekToken: fallbackPayload.deepseek_token ?? initialSettings?.deepseekToken ?? '',
+            sumopodToken: fallbackPayload.sumopod_token ?? initialSettings?.sumopodToken ?? '',
+            sumopodBaseUrl: fallbackPayload.sumopod_base_url ?? initialSettings?.sumopodBaseUrl ?? DEFAULT_SUMOPOD_BASE_URL,
             chatModel,
             materialModel,
             systemPrompt,
@@ -271,11 +309,14 @@ export default function AiSettingsPage() {
         alert(`Gagal menyimpan pengaturan: ${error.message}`);
       }
     } else {
+      setSumopodBaseUrl(normalizedSumopodUrl);
       setInitialSettings({
         aiEnabled,
         openrouterToken,
         googleAiToken,
         deepseekToken,
+        sumopodToken,
+        sumopodBaseUrl: normalizedSumopodUrl,
         chatModel,
         materialModel,
         systemPrompt,
@@ -290,13 +331,19 @@ export default function AiSettingsPage() {
     setIsTesting(true);
     setTestResult(null);
     try {
+      const isSumopod = chatModel.startsWith('sumopod:');
       const isDeepSeek = chatModel === 'deepseek-chat' || chatModel === 'deepseek-reasoner';
       const isNative = chatModel.endsWith('-native');
 
       let tokenToUse = openrouterToken;
       let provider = 'openrouter';
+      let baseUrl: string | undefined;
 
-      if (isDeepSeek) {
+      if (isSumopod) {
+        tokenToUse = sumopodToken;
+        provider = 'sumopod';
+        baseUrl = sumopodBaseUrl || DEFAULT_SUMOPOD_BASE_URL;
+      } else if (isDeepSeek) {
         tokenToUse = deepseekToken;
         provider = 'deepseek';
       } else if (isNative) {
@@ -307,7 +354,7 @@ export default function AiSettingsPage() {
       const res = await fetch('/api/ai-test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: tokenToUse, model: chatModel, provider })
+        body: JSON.stringify({ token: tokenToUse, model: chatModel, provider, baseUrl })
       });
 
       const data = await res.json();
@@ -599,6 +646,58 @@ Berikan jawaban yang:
               </p>
             </div>
 
+            {/* SumoPod AI Gateway API Key & Base URL */}
+            <div className="p-4 bg-violet-50/60 rounded-xl border border-violet-200/80 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-violet-950 flex items-center gap-2">
+                  <Key className="w-4 h-4 text-violet-600" /> API Key SumoPod AI (ai.sumopod.com)
+                </label>
+                <span className="text-[10px] bg-violet-100 text-violet-800 font-extrabold px-2 py-0.5 rounded-md border border-violet-200">
+                  OpenAI-Compatible Gateway • Multi-Model
+                </span>
+              </div>
+
+              <div className="relative flex items-center">
+                <input
+                  type="password"
+                  value={sumopodToken}
+                  onChange={(e) => setSumopodToken(e.target.value)}
+                  placeholder="sk-..."
+                  className="w-full bg-white border border-violet-200 rounded-xl px-4 py-2.5 pr-10 text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 transition"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!sumopodToken) return;
+                    navigator.clipboard.writeText(sumopodToken);
+                    setIsSumopodCopied(true);
+                    setTimeout(() => setIsSumopodCopied(false), 2000);
+                  }}
+                  className="absolute right-2 p-1.5 text-slate-400 hover:text-slate-700 rounded-md transition cursor-pointer"
+                  title="Salin SumoPod Key"
+                >
+                  {isSumopodCopied ? <Check className="w-4 h-4 text-violet-600" /> : <Copy className="w-4 h-4" />}
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-violet-900 mb-1 flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 text-violet-600" /> Base URL SumoPod API
+                </label>
+                <input
+                  type="url"
+                  value={sumopodBaseUrl}
+                  onChange={(e) => setSumopodBaseUrl(e.target.value)}
+                  placeholder={DEFAULT_SUMOPOD_BASE_URL}
+                  className="w-full bg-white border border-violet-200 rounded-xl px-4 py-2 text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500 transition"
+                />
+              </div>
+
+              <p className="text-[11px] text-violet-900/80">
+                Dapatkan API Key di dashboard <a href="https://ai.sumopod.com" target="_blank" rel="noreferrer" className="text-violet-700 font-bold underline hover:text-violet-950">ai.sumopod.com</a>. Endpoint standar: <code className="bg-white/80 px-1.5 py-0.5 rounded border border-violet-200 text-[10px]">https://ai.sumopod.com/v1</code> (mendukung GPT, Gemini, DeepSeek, Claude, dan Qwen).
+              </p>
+            </div>
+
             {/* OpenRouter API Key */}
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5 flex items-center gap-2">
@@ -632,32 +731,90 @@ Berikan jawaban yang:
             </div>
 
             {/* Model Selection */}
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                Model AI Chat & RAG Default
-              </label>
-              <select
-                value={chatModel}
-                onChange={(e) => {
-                  setChatModel(e.target.value);
-                  setMaterialModel(e.target.value);
-                }}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition"
-              >
-                <optgroup label="🐋 DeepSeek Official Direct (platform.deepseek.com)">
-                  <option value="deepseek-chat">DeepSeek-V3 Official (deepseek-chat - Cepat & Akurat)</option>
-                  <option value="deepseek-reasoner">DeepSeek-R1 Official (deepseek-reasoner - Penalaran Materi Mendalam)</option>
-                </optgroup>
-                <optgroup label="⚡ Google Gemini (Sangat Cepat & Hemat)">
-                  <option value="google/gemini-2.5-flash">Google Gemini 2.5 Flash (Rekomendasi Utama)</option>
-                  <option value="gemini-2.5-flash-native">Google Gemini 2.5 Flash (Direct Native API)</option>
-                </optgroup>
-                <optgroup label="🧠 Model Penalaran Materi Lainnya (via OpenRouter)">
-                  <option value="deepseek/deepseek-chat">DeepSeek-V3 via OpenRouter</option>
-                  <option value="qwen/qwen-2.5-72b-instruct">Qwen 2.5 72B (Unggul Pemahaman Arab & Hadits)</option>
-                  <option value="openai/gpt-4o-mini">OpenAI GPT-4o-mini</option>
-                </optgroup>
-              </select>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                  Model AI Chat & RAG Default
+                </label>
+                <select
+                  value={
+                    [
+                      'sumopod:deepseek-v4.1-flash:fast',
+                      'sumopod:deepseek-v4-flash',
+                      'sumopod:deepseek-flash',
+                      'sumopod:deepseek-v4-pro',
+                      'sumopod:gpt-4o-mini',
+                      'sumopod:gemini/gemini-3.5-flash',
+                      'sumopod:qwen3.8-flash',
+                      'sumopod:claude-sonnet-5',
+                      'deepseek-chat',
+                      'deepseek-reasoner',
+                      'google/gemini-2.5-flash',
+                      'gemini-2.5-flash-native',
+                      'deepseek/deepseek-chat',
+                      'qwen/qwen-2.5-72b-instruct',
+                      'openai/gpt-4o-mini',
+                    ].includes(chatModel)
+                      ? chatModel
+                      : (chatModel.startsWith('sumopod:') ? 'sumopod:__custom__' : chatModel)
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const nextVal = val === 'sumopod:__custom__' ? 'sumopod:deepseek-v4.1-flash:fast' : val;
+                    setChatModel(nextVal);
+                    setMaterialModel(nextVal);
+                  }}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition"
+                >
+                  <optgroup label="🚀 SumoPod AI Gateway (ai.sumopod.com - Terverifikasi Aktif)">
+                    <option value="sumopod:deepseek-v4.1-flash:fast">SumoPod • DeepSeek V4.1 Flash Fast (Rekomendasi Parsing & Kelompok Brosur)</option>
+                    <option value="sumopod:deepseek-v4-flash">SumoPod • DeepSeek V4 Flash</option>
+                    <option value="sumopod:deepseek-flash">SumoPod • DeepSeek Flash</option>
+                    <option value="sumopod:deepseek-v4-pro">SumoPod • DeepSeek V4 Pro (Penalaran Mendalam)</option>
+                    <option value="sumopod:gpt-4o-mini">SumoPod • GPT-4o Mini (Cepat & Hemat)</option>
+                    <option value="sumopod:gemini/gemini-3.5-flash">SumoPod • Gemini 3.5 Flash</option>
+                    <option value="sumopod:qwen3.8-flash">SumoPod • Qwen 3.8 Flash</option>
+                    <option value="sumopod:claude-sonnet-5">SumoPod • Claude Sonnet 5</option>
+                    <option value="sumopod:__custom__">SumoPod • Model ID Kustom (sesuai /v1/models)</option>
+                  </optgroup>
+                  <optgroup label="🐋 DeepSeek Official Direct (platform.deepseek.com)">
+                    <option value="deepseek-chat">DeepSeek-V3 Official (deepseek-chat - Cepat & Akurat)</option>
+                    <option value="deepseek-reasoner">DeepSeek-R1 Official (deepseek-reasoner - Penalaran Materi Mendalam)</option>
+                  </optgroup>
+                  <optgroup label="⚡ Google Gemini (Sangat Cepat & Hemat)">
+                    <option value="google/gemini-2.5-flash">Google Gemini 2.5 Flash (Rekomendasi Utama)</option>
+                    <option value="gemini-2.5-flash-native">Google Gemini 2.5 Flash (Direct Native API)</option>
+                  </optgroup>
+                  <optgroup label="🧠 Model Penalaran Materi Lainnya (via OpenRouter)">
+                    <option value="deepseek/deepseek-chat">DeepSeek-V3 via OpenRouter</option>
+                    <option value="qwen/qwen-2.5-72b-instruct">Qwen 2.5 72B (Unggul Pemahaman Arab & Hadits)</option>
+                    <option value="openai/gpt-4o-mini">OpenAI GPT-4o-mini</option>
+                  </optgroup>
+                </select>
+              </div>
+
+              {chatModel.startsWith('sumopod:') && (
+                <div className="p-3 bg-violet-50/70 border border-violet-200 rounded-xl">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-violet-900 mb-1">
+                    Model ID SumoPod Aktif (Bisa Diubah Sesuai Model Hub SumoPod)
+                  </label>
+                  <input
+                    type="text"
+                    value={chatModel.slice('sumopod:'.length)}
+                    onChange={(e) => {
+                      const cleanId = e.target.value.replace(/^sumopod:/i, '');
+                      const fullVal = `sumopod:${cleanId}`;
+                      setChatModel(fullVal);
+                      setMaterialModel(fullVal);
+                    }}
+                    placeholder="deepseek-v4.1-flash:fast"
+                    className="w-full bg-white border border-violet-200 rounded-lg px-3 py-2 text-xs font-mono text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-500/20 focus:border-violet-500"
+                  />
+                  <p className="text-[11px] text-violet-800/80 mt-1">
+                    Masukkan persis ID model dari <a href="https://ai.sumopod.com/public/model_hub" target="_blank" rel="noreferrer" className="font-bold underline">Model Hub SumoPod</a> (contoh: <code>deepseek-v4.1-flash:fast</code>, <code>deepseek-v4-flash</code>, <code>gpt-4o-mini</code>, <code>gemini/gemini-3.5-flash</code>).
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Action Buttons */}
@@ -693,11 +850,13 @@ Berikan jawaban yang:
                 onClick={handleTestConnection}
                 disabled={
                   isTesting ||
-                  ((chatModel === 'deepseek-chat' || chatModel === 'deepseek-reasoner')
-                    ? !deepseekToken
-                    : chatModel.endsWith('-native')
-                      ? !googleAiToken
-                      : !openrouterToken)
+                  (chatModel.startsWith('sumopod:')
+                    ? !sumopodToken
+                    : (chatModel === 'deepseek-chat' || chatModel === 'deepseek-reasoner')
+                      ? !deepseekToken
+                      : chatModel.endsWith('-native')
+                        ? !googleAiToken
+                        : !openrouterToken)
                 }
                 className="flex items-center gap-2 bg-slate-100 hover:bg-slate-200 text-slate-700 px-4 py-2.5 rounded-xl font-bold text-xs transition disabled:opacity-50 cursor-pointer"
               >

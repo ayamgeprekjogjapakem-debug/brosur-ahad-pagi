@@ -12,6 +12,41 @@ export function formatAccessCode(value: string): string {
   return `${cleaned.slice(0, 3)}-${cleaned.slice(3, 12)}`;
 }
 
+/**
+ * Formatter interaktif untuk input kode akses di web:
+ * - Otomatis menyisipkan '-' tepat setelah 3 huruf/angka pertama (mis. MTA -> MTA-)
+ * - Mendukung tombol Backspace dari "MTA-" -> "MT" tanpa terjebak tanda '-'
+ */
+export function formatAccessCodeInput(value: string, prevValue = ''): string {
+  const upper = value.toUpperCase();
+  const cleaned = upper.replace(/[^A-Z0-9]/g, '');
+  const prevCleaned = prevValue.toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  // Jika user menekan Backspace tepat pada tanda '-' di "XXX-", hapus karakter ke-3
+  if (
+    prevValue.endsWith('-') &&
+    prevCleaned.length === 3 &&
+    cleaned.length === 3 &&
+    upper === cleaned
+  ) {
+    return cleaned.slice(0, 2);
+  }
+
+  if (cleaned.length < 3) {
+    return cleaned;
+  }
+
+  if (cleaned.length === 3) {
+    return `${cleaned}-`;
+  }
+
+  return `${cleaned.slice(0, 3)}-${cleaned.slice(3, 12)}`;
+}
+
+export function isValidAccessCodeFormat(value: string): boolean {
+  return /^[A-Z0-9]{3}-[A-Z0-9]{2,9}$/.test(value.trim().toUpperCase());
+}
+
 export function checkIsAccessExpired(): boolean {
   if (typeof window === 'undefined') return false;
 

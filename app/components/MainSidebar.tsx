@@ -7,7 +7,7 @@ import { Search, Bookmark, BookOpen, ScrollText, Users, X, Menu, CalendarDays, B
 import { usePathname, useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import AccessCodeModal from './AccessCodeModal';
-import { checkIsAccessExpired, clearLocalAccessCache, getAccessRemainingSeconds, formatRemainingTime, verifyAccessCodeOnline, isUserAiAccessGranted } from '@/utils/accessCodeHelper';
+import { checkIsAccessExpired, clearLocalAccessCache, getAccessRemainingSeconds, formatRemainingTime, verifyAccessCodeOnline, isUserAiAccessGranted, formatAccessCode } from '@/utils/accessCodeHelper';
 import { createClient } from '@/utils/supabase/client';
 
 
@@ -765,9 +765,9 @@ export default function MainSidebar({
                     <Key className="w-3.5 h-3.5" />
                   </div>
                   <div className="flex flex-col min-w-0">
-                    {/* <span className="text-[12px] font-medium text-slate-800 leading-tight truncate">
-                      {savedCode ? `Kode: ${savedCode}` : 'Kode Akses'}
-                    </span> */}
+                    <span className="text-[12px] font-mono font-semibold text-slate-800 leading-tight truncate">
+                      {savedCode ? formatAccessCode(savedCode) : 'Kode Akses'}
+                    </span>
                     <span className="text-[10px] text-slate-400 truncate mt-0.5">
                       {remainingTimeStr ? `Masa Aktif: ${remainingTimeStr}` : 'Akses Pustaka'}
                     </span>

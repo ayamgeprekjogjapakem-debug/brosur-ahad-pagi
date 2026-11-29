@@ -1,5 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { createAdminClient } from '@/utils/supabase/admin';
+import { resolveOpenAiCompatibleTarget } from '@/utils/aiProvider';
+import { getOrSetCachedValue, invalidateHadistCaches, PUBLIC_CACHE_HEADERS } from '@/utils/hadistCache';
 
 async function enrichPerawiWithDeepSeek(
   supabase: ReturnType<typeof createAdminClient>,
@@ -7,22 +9,24 @@ async function enrichPerawiWithDeepSeek(
 ) {
   const { data: settings } = await supabase
     .from('app_settings')
-    .select('deepseek_token, openrouter_token')
+    .select('*')
     .eq('id', 1)
     .maybeSingle();
 
-  const deepseekKey = (settings?.deepseek_token || process.env.DEEPSEEK_API_KEY || '').trim();
-  const openrouterKey = (settings?.openrouter_token || process.env.OPENROUTER_API_KEY || '').trim();
+  const aiTarget = resolveOpenAiCompatibleTarget(
+    settings,
+    settings?.chat_model?.startsWith('sumopod:')
+      ? settings.chat_model
+      : 'deepseek-chat',
+    'Pustaka MTA Rijal'
+  );
 
-  if (!deepseekKey && !openrouterKey) {
-    throw new Error('Token DeepSeek / AI belum dikonfigurasi di /dashboard/ai-settings.');
+  if (!aiTarget) {
+    throw new Error('Token SumoPod / DeepSeek / OpenRouter belum dikonfigurasi di /dashboard/ai-settings.');
   }
 
-  const useDeepSeek = Boolean(deepseekKey);
-  const endpoint = useDeepSeek
-    ? 'https://api.deepseek.com/chat/completions'
-    : 'https://openrouter.ai/api/v1/chat/completions';
-  const modelName = useDeepSeek ? 'deepseek-chat' : 'deepseek/deepseek-chat';
+  const endpoint = aiTarget.endpointUrl;
+  const modelName = aiTarget.model;
 
   const systemPrompt = `Anda adalah pakar Ilmu Rijalul Hadits (Al-Jarh wa At-Ta'dil).
 Berikan profil ringkas dan akurat untuk perawi hadits yang diminta dalam format JSON murni valid:
@@ -36,11 +40,7 @@ Berikan profil ringkas dan akurat untuk perawi hadits yang diminta dalam format 
 
   const aiRes = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${useDeepSeek ? deepseekKey : openrouterKey}`,
-      ...(useDeepSeek ? {} : { 'HTTP-Referer': 'https://pustaka.mta.or.id', 'X-Title': 'Pustaka MTA Rijal' }),
-    },
+    headers: aiTarget.headers,
     body: JSON.stringify({
       model: modelName,
       temperature: 0,
@@ -80,91 +80,107 @@ Berikan profil ringkas dan akurat untuk perawi hadits yang diminta dalam format 
   };
 }
 
-// GET: Ambil daftar Master Rawi / Rijalul Hadits beserta jumlah hadist (terpaginasi penuh tanpa limit 1000)
+// GET: Ambil daftar Master Rawi / Rijalul Hadits beserta jumlah hadist (RPC cepat + cache 60s)
 export async function GET(request: NextRequest) {
   try {
     const supabase = createAdminClient();
     const { searchParams } = new URL(request.url);
-    const nama_rawi = searchParams.get('nama_rawi');
+    const nama_rawi = searchParams.get('nama_rawi')?.trim() || '';
+    const fresh = searchParams.get('fresh') === '1';
 
-    // Paginate master_rawi
-    const rawiList: any[] = [];
-    let rFrom = 0;
-    const pageSize = 1000;
-    while (true) {
-      let query = supabase
-        .from('master_rawi')
-        .select('*')
-        .order('kategori_rawi', { ascending: true })
-        .order('nama_rawi', { ascending: true })
-        .order('id', { ascending: true })
-        .range(rFrom, rFrom + pageSize - 1);
-
-      if (nama_rawi) {
-        query = query.ilike('nama_rawi', `%${nama_rawi}%`);
-      }
-
-      const { data: page, error } = await query;
-      if (error) {
-        if (error.code === '42P01') {
-          return NextResponse.json({ error: 'TABLE_NOT_FOUND', message: error.message }, { status: 404 });
+    const cacheKey = `api:hadist:rawi:${nama_rawi.toLowerCase()}`;
+    const rawiWithStats = await getOrSetCachedValue(
+      cacheKey,
+      60 * 1000,
+      async () => {
+        // Jalur cepat 1: PostgreSQL RPC get_rawi_summary(p_search)
+        const { data: rpcRows, error: rpcErr } = await supabase.rpc('get_rawi_summary', {
+          p_search: nama_rawi || null,
+        });
+        if (!rpcErr && Array.isArray(rpcRows)) {
+          return rpcRows.map((rw: any) => ({
+            ...rw,
+            total_hadist: Number(rw.total_hadist || 0),
+          }));
         }
-        return NextResponse.json({ error: error.message }, { status: 500 });
-      }
-      if (!page || page.length === 0) break;
-      rawiList.push(...page);
-      if (page.length < pageSize) break;
-      rFrom += pageSize;
-    }
 
-    // Paginate hadist_brosur agar hitungan total_hadist tidak terpotong batas 1000 baris
-    const allItems: any[] = [];
-    let hFrom = 0;
-    let countErr: any = null;
-    while (true) {
-      const { data: hPage, error: hErr } = await supabase
-        .from('hadist_brosur')
-        .select('rawi_kitab, rawi_teratas, perawi_sumber')
-        .order('id', { ascending: true })
-        .range(hFrom, hFrom + pageSize - 1);
+        // Fallback jika RPC migrasi 10 belum diterapkan
+        const rawiList: any[] = [];
+        let rFrom = 0;
+        const pageSize = 1000;
+        while (true) {
+          let query = supabase
+            .from('master_rawi')
+            .select('*')
+            .order('kategori_rawi', { ascending: true })
+            .order('nama_rawi', { ascending: true })
+            .order('id', { ascending: true })
+            .range(rFrom, rFrom + pageSize - 1);
 
-      if (hErr) {
-        countErr = hErr;
-        break;
-      }
-      if (!hPage || hPage.length === 0) break;
-      allItems.push(...hPage);
-      if (hPage.length < pageSize) break;
-      hFrom += pageSize;
-    }
-
-    const normalizedItems = allItems.map(row => ({
-      rk: (row.rawi_kitab || '').trim().toLowerCase(),
-      rt: (row.rawi_teratas || '').trim().toLowerCase(),
-      ps: (row.perawi_sumber || '').trim().toLowerCase(),
-    }));
-
-    const rawiWithStats = rawiList.map((rw) => {
-      const name = (rw.nama_rawi || '').trim().toLowerCase();
-      const baseName = name.replace(/\s+(ra\.?|r\.a\.?|radhiyallahu\s+anh\w*)$/i, '').trim();
-      let count = 0;
-      if (!countErr && baseName) {
-        for (const row of normalizedItems) {
-          const { rk, rt, ps } = row;
-          if (
-            (rt && (rt.includes(baseName) || baseName.includes(rt))) ||
-            (rk && (rk === name || rk.includes(baseName))) ||
-            (ps && ps.includes(baseName))
-          ) {
-            count++;
+          if (nama_rawi) {
+            query = query.ilike('nama_rawi', `%${nama_rawi}%`);
           }
+
+          const { data: page, error } = await query;
+          if (error) throw error;
+          if (!page || page.length === 0) break;
+          rawiList.push(...page);
+          if (page.length < pageSize) break;
+          rFrom += pageSize;
         }
-      }
-      return {
-        ...rw,
-        total_hadist: count,
-      };
-    });
+
+        const allItems = await getOrSetCachedValue(
+          'api:hadist:rawi_item_cols:v1',
+          60 * 1000,
+          async () => {
+            const rows: any[] = [];
+            let hFrom = 0;
+            while (true) {
+              const { data: hPage, error: hErr } = await supabase
+                .from('hadist_brosur')
+                .select('rawi_kitab, rawi_teratas, perawi_sumber')
+                .order('id', { ascending: true })
+                .range(hFrom, hFrom + pageSize - 1);
+              if (hErr || !hPage || hPage.length === 0) break;
+              for (const row of hPage as any[]) {
+                rows.push({
+                  rk: (row.rawi_kitab || '').trim().toLowerCase(),
+                  rt: (row.rawi_teratas || '').trim().toLowerCase(),
+                  ps: (row.perawi_sumber || '').trim().toLowerCase(),
+                });
+              }
+              if (hPage.length < pageSize) break;
+              hFrom += pageSize;
+            }
+            return rows;
+          },
+          fresh
+        );
+
+        return rawiList.map((rw) => {
+          const name = (rw.nama_rawi || '').trim().toLowerCase();
+          const baseName = name.replace(/\s+(ra\.?|r\.a\.?|radhiyallahu\s+anh\w*)$/i, '').trim();
+          let count = 0;
+          if (baseName) {
+            for (const row of allItems) {
+              const { rk, rt, ps } = row;
+              if (
+                (rt && (rt.includes(baseName) || baseName.includes(rt))) ||
+                (rk && (rk === name || rk.includes(baseName))) ||
+                (ps && ps.includes(baseName))
+              ) {
+                count++;
+              }
+            }
+          }
+          return {
+            ...rw,
+            total_hadist: count,
+          };
+        });
+      },
+      fresh
+    );
 
     return NextResponse.json(
       {
@@ -172,9 +188,12 @@ export async function GET(request: NextRequest) {
         count: rawiWithStats.length,
         rawi: rawiWithStats,
       },
-      { headers: { 'Cache-Control': 'no-store' } }
+      { headers: fresh ? { 'Cache-Control': 'no-store' } : PUBLIC_CACHE_HEADERS }
     );
   } catch (e: any) {
+    if (e?.code === '42P01') {
+      return NextResponse.json({ error: 'TABLE_NOT_FOUND', message: e.message }, { status: 404 });
+    }
     console.error('Error GET /api/hadist/rawi:', e);
     return NextResponse.json({ error: e.message || 'Internal Server Error' }, { status: 500 });
   }
@@ -252,6 +271,7 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      invalidateHadistCaches();
       return NextResponse.json({
         success: true,
         addedCount: insertedCount,
@@ -321,6 +341,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
+    invalidateHadistCaches();
     return NextResponse.json({ success: true, rawi: data });
   } catch (e: any) {
     return NextResponse.json({ error: e.message || 'Internal Server Error' }, { status: 500 });
@@ -356,6 +377,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
+    invalidateHadistCaches();
     return NextResponse.json({ success: true, rawi: data });
   } catch (e: any) {
     return NextResponse.json({ error: e.message || 'Internal Server Error' }, { status: 500 });
@@ -379,6 +401,7 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
+    invalidateHadistCaches();
     return NextResponse.json({ success: true });
   } catch (e: any) {
     return NextResponse.json({ error: e.message || 'Internal Server Error' }, { status: 500 });

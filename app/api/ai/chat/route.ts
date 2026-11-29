@@ -7,6 +7,7 @@ import {
   scoreBrosurRelevance,
   extractReadableBrosurTitle,
 } from '@/utils/ai-embeddings';
+import { resolveOpenAiCompatibleTarget } from '@/utils/aiProvider';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -299,24 +300,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Fitur AI sedang dinonaktifkan.' }, { status: 403 });
     }
 
-    const openRouterKey = settings.openrouter_token || process.env.OPENROUTER_API_KEY;
-    const deepseekKey = settings.deepseek_token || process.env.DEEPSEEK_API_KEY;
-
     // Prioritaskan model dari pengaturan dashboard web (/dashboard/ai-settings) sebagai Single Source of Truth
     const selectedModel = settings.chat_model || model || 'google/gemini-2.5-flash';
-    const isDeepSeekDirect = (selectedModel === 'deepseek-chat' || selectedModel === 'deepseek-reasoner') && Boolean(deepseekKey);
+    const aiTarget = resolveOpenAiCompatibleTarget(settings, selectedModel, 'Ulil Albab Chat AI');
 
-    // Normalisasi nama model khusus untuk OpenRouter jika tidak menggunakan direct DeepSeek API
-    const normalizeModelForOpenRouter = (rawModel: string): string => {
-      if (rawModel === 'deepseek-chat') return 'deepseek/deepseek-chat';
-      if (rawModel === 'deepseek-reasoner') return 'deepseek/deepseek-r1';
-      return rawModel;
-    };
-
-    if (isDeepSeekDirect && !deepseekKey && !openRouterKey) {
-      return NextResponse.json({ error: 'API Key DeepSeek belum dikonfigurasi di /dashboard/ai-settings.' }, { status: 500 });
-    } else if (!isDeepSeekDirect && !openRouterKey) {
-      return NextResponse.json({ error: 'API Key AI (OpenRouter) belum dikonfigurasi.' }, { status: 500 });
+    if (!aiTarget) {
+      return NextResponse.json(
+        { error: 'API Key AI (SumoPod, DeepSeek, atau OpenRouter) belum dikonfigurasi di /dashboard/ai-settings.' },
+        { status: 500 }
+      );
     }
 
     // 1. Fetch AI Rules (Memory)
@@ -348,46 +340,34 @@ export async function POST(request: Request) {
     // 2. Rewrite Query (Keyword Extraction via LLM)
     let extractedKeyword = lastMessage;
     try {
-      let extractUrl = 'https://openrouter.ai/api/v1/chat/completions';
-      let extractAuth = `Bearer ${openRouterKey}`;
-      let extractModel = normalizeModelForOpenRouter(selectedModel);
+      const extractUrl = aiTarget.endpointUrl;
+      const extractModel = aiTarget.model === 'deepseek-reasoner' ? 'deepseek-chat' : aiTarget.model;
 
-      if (isDeepSeekDirect && deepseekKey) {
-        extractUrl = 'https://api.deepseek.com/chat/completions';
-        extractAuth = `Bearer ${deepseekKey}`;
-        extractModel = 'deepseek-chat';
-      }
-
-      if (extractAuth) {
-        const extractResponse = await fetch(extractUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': extractAuth,
-          },
-          body: JSON.stringify({
-            model: extractModel,
-            messages: [
-              { 
-                role: 'system', 
-                content: `Tugas Anda adalah mengekstrak kata kunci pencarian database materi brosur MTA dari pertanyaan pengguna.
+      const extractResponse = await fetch(extractUrl, {
+        method: 'POST',
+        headers: aiTarget.headers,
+        body: JSON.stringify({
+          model: extractModel,
+          messages: [
+            { 
+              role: 'system', 
+              content: `Tugas Anda adalah mengekstrak kata kunci pencarian database materi brosur MTA dari pertanyaan pengguna.
 ATURAN PENTING:
 1. Pahami konteks percakapan sebelumnya. Jika pertanyaan terakhir adalah tindak lanjut (misal: "kok arabic nya tidak ada kata ke 7?" atau "carikan dalil aqiqah di hari ke 7"), hubungkan dengan topik percakapan sebelumnya (contoh: "aqiqah OR ke-7 OR samurah").
 2. Buang kata tanya/perintah seperti "carikan", "tolong", "mana dalil", "kok", "kenapa", "tidak ada". Ambil kata benda/istilah agama intinya saja.
 3. Untuk istilah angka/hari: sertakan variasi penulisan (contoh: "ke-7" -> "aqiqah OR ke-7 OR ketujuh").
 4. Kembalikan 1 sampai 3 kata kunci paling relevan, pisahkan HANYA dengan kata "OR". JANGAN pakai tanda baca lain.`
-              },
-              ...messages.slice(-4)
-            ],
-            temperature: 0.1,
-          }),
-        });
-        if (extractResponse.ok) {
-          const extractData = await extractResponse.json();
-          const kw = extractData.choices?.[0]?.message?.content?.trim();
-          if (kw && kw.length > 0) {
-            extractedKeyword = kw.replace(/["']/g, ''); // bersihkan tanda kutip jika ada
-          }
+            },
+            ...messages.slice(-4)
+          ],
+          temperature: 0.1,
+        }),
+      });
+      if (extractResponse.ok) {
+        const extractData = await extractResponse.json();
+        const kw = extractData.choices?.[0]?.message?.content?.trim();
+        if (kw && kw.length > 0) {
+          extractedKeyword = kw.replace(/["']/g, ''); // bersihkan tanda kutip jika ada
         }
       }
     } catch (e) {
@@ -730,22 +710,9 @@ ${settings?.system_prompt ? `\n=== INSTRUKSI KHUSUS PENGELOLA (/dashboard/ai-set
       ...messages
     ];
 
-    let chatUrl = 'https://openrouter.ai/api/v1/chat/completions';
-    const chatHeaders: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-
-    let effectiveChatModel = normalizeModelForOpenRouter(selectedModel);
-
-    if (isDeepSeekDirect && deepseekKey) {
-      chatUrl = 'https://api.deepseek.com/chat/completions';
-      chatHeaders['Authorization'] = `Bearer ${deepseekKey}`;
-      effectiveChatModel = selectedModel;
-    } else {
-      chatHeaders['Authorization'] = `Bearer ${openRouterKey}`;
-      chatHeaders['HTTP-Referer'] = 'https://www.ulilalbab.fun';
-      chatHeaders['X-Title'] = 'Ulil Albab Chat AI';
-    }
+    const chatUrl = aiTarget.endpointUrl;
+    const chatHeaders = aiTarget.headers;
+    const effectiveChatModel = aiTarget.model;
 
     const chatBody: any = {
       model: effectiveChatModel,

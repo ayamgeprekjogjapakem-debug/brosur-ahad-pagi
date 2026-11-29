@@ -72,7 +72,11 @@ export default function PengumumanManager({ role }: Props) {
 
   // Resend State
   const [resendingId, setResendingId] = useState<string | null>(null);
-  const [fcmStatus, setFcmStatus] = useState<{ configured: boolean; projectId?: string | null } | null>(null);
+  const [fcmStatus, setFcmStatus] = useState<{
+    configured: boolean;
+    projectId?: string | null;
+    reason?: string | null;
+  } | null>(null);
 
   const fetchFcmStatus = async () => {
     try {
@@ -223,9 +227,12 @@ export default function PengumumanManager({ role }: Props) {
             brosur_slug: brosurSlug.trim() || null,
           }),
         });
-        if (res.ok) {
+        const patchJson = await res.json().catch(() => ({}));
+        if (res.ok && patchJson.success) {
           setIsModalOpen(false);
           fetchItems();
+        } else {
+          alert(patchJson.error || 'Gagal memperbarui pengumuman');
         }
       } else {
         // Create new
@@ -249,7 +256,22 @@ export default function PengumumanManager({ role }: Props) {
           setIsModalOpen(false);
           fetchItems();
           if (sendPush) {
-            alert('Pengumuman berhasil disimpan dan disiarkan ke ponsel jamaah!');
+            if (json.fcm?.success && json.fcm?.mode === 'live') {
+              alert('Pengumuman berhasil disimpan dan push notifikasi FCM terkirim ke ponsel jamaah!');
+            } else if (json.fcm?.mode === 'simulated') {
+              alert(
+                `Pengumuman tersimpan, tetapi Push FCM masih mode SIMULASI.\n\nAlasan: ${
+                  json.fcm?.details?.info ||
+                  'FIREBASE_PROJECT_ID / Service Account di .env.local belum disetel ke project pustakamta.'
+                }`
+              );
+            } else {
+              alert(
+                `Pengumuman tersimpan, namun Push FCM GAGAL dikirim ke HP: ${
+                  json.fcm?.error || 'Periksa konfigurasi Firebase server.'
+                }`
+              );
+            }
           }
         } else {
           alert(json.error || 'Gagal menyimpan pengumuman');
@@ -300,7 +322,13 @@ export default function PengumumanManager({ role }: Props) {
       });
       const json = await res.json();
       if (res.ok && json.success) {
-        alert('Notifikasi berhasil disiarkan ulang!');
+        if (json.mode === 'simulated') {
+          alert(
+            'Push masuk mode SIMULASI (belum terkirim ke HP nyata). Pastikan FIREBASE_PROJECT_ID ("pustakamta") dan Service Account asli disetel di server.'
+          );
+        } else {
+          alert('Notifikasi FCM berhasil disiarkan ke ponsel jamaah!');
+        }
         fetchItems();
       } else {
         alert(json.error || 'Gagal menyiarkan ulang');
@@ -377,13 +405,14 @@ export default function PengumumanManager({ role }: Props) {
         <div className="flex items-center gap-2.5 shrink-0">
           {fcmStatus && (
             <div
+              title={fcmStatus.reason || undefined}
               className={`hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold ${fcmStatus.configured
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   : 'bg-amber-50 text-amber-700 border-amber-200'
                 }`}
             >
               <span className={`w-2 h-2 rounded-full ${fcmStatus.configured ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'}`} />
-              <span>{fcmStatus.configured ? `FCM Aktif (${fcmStatus.projectId})` : 'FCM Simulasi'}</span>
+              <span>{fcmStatus.configured ? `FCM Aktif (${fcmStatus.projectId})` : 'FCM Belum Aktif / Simulasi'}</span>
             </div>
           )}
 

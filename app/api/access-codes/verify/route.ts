@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { formatAccessCode } from '@/utils/accessCodeHelper';
 
 export async function POST(req: Request) {
   try {
@@ -48,7 +49,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ 
       valid: true, 
-      code: data.code,
+      code: formatAccessCode(data.code || hyphenated),
       has_ai_access: hasAiAccess,
       allowed_features: finalAllowed,
       expires_in_seconds: expiresInSeconds || null,

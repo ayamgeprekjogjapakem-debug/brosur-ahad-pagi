@@ -84,24 +84,67 @@ async function getGoogleOAuth2AccessToken(clientEmail: string, privateKey: strin
 }
 
 /**
+ * Validasi apakah kredensial Firebase Service Account asli sudah disetel di environment server.
+ */
+function resolveFcmEnvConfig() {
+  const projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  const clientEmail = (process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+  const privateKey = (process.env.FIREBASE_PRIVATE_KEY || '').trim();
+
+  const hasPlaceholderProject =
+    !projectId ||
+    projectId === 'nama-project-firebase' ||
+    projectId.includes('your-project');
+  const hasPlaceholderEmail =
+    !clientEmail ||
+    clientEmail.includes('nama-project-firebase') ||
+    clientEmail.includes('firebase-adminsdk-xxxx');
+  const hasPlaceholderKey =
+    !privateKey ||
+    privateKey.includes('your-private-key') ||
+    !privateKey.includes('BEGIN PRIVATE KEY');
+
+  const isConfigured =
+    !hasPlaceholderProject && !hasPlaceholderEmail && !hasPlaceholderKey;
+
+  let reason: string | null = null;
+  if (hasPlaceholderProject) {
+    reason =
+      'FIREBASE_PROJECT_ID masih kosong atau masih berisi placeholder ("nama-project-firebase"). Setel ke ID project Firebase aplikasi mobile ("pustakamta").';
+  } else if (hasPlaceholderEmail) {
+    reason =
+      'FIREBASE_CLIENT_EMAIL masih kosong atau placeholder. Gunakan client_email dari JSON Service Account Firebase.';
+  } else if (hasPlaceholderKey) {
+    reason =
+      'FIREBASE_PRIVATE_KEY belum valid (tidak memuat BEGIN PRIVATE KEY). Salin private_key dari JSON Service Account Firebase.';
+  }
+
+  return {
+    projectId,
+    clientEmail,
+    privateKey,
+    isConfigured,
+    reason,
+  };
+}
+
+/**
  * Mengirim Push Notifikasi ke Firebase Cloud Messaging (FCM HTTP v1 API)
  */
 export async function sendPushNotification(payload: FcmPayload): Promise<FcmSendResult> {
-  const projectId = process.env.FIREBASE_PROJECT_ID;
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY;
-
-  // Cek apakah kredensial Firebase tersedia di env
-  const isConfigured = Boolean(projectId && clientEmail && privateKey && !privateKey.includes('your-private-key'));
+  const { projectId, clientEmail, privateKey, isConfigured, reason } =
+    resolveFcmEnvConfig();
 
   if (!isConfigured) {
-    // Mode Simulasi / Sandbox jika belum ada kredensial
+    // Mode Simulasi / Sandbox jika belum ada kredensial valid
     return {
       success: true,
       mode: 'simulated',
       messageId: `sim_${Date.now()}_${Math.random().toString(36).substring(7)}`,
       details: {
-        info: 'Kredensial Firebase (FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY) belum disetel di .env.local. Notifikasi diproses dalam mode simulasi.',
+        info:
+          reason ||
+          'Kredensial Firebase (FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY) belum disetel dengan benar di .env.local. Notifikasi diproses dalam mode simulasi.',
         target: payload.target,
         payload,
       },
@@ -109,7 +152,7 @@ export async function sendPushNotification(payload: FcmPayload): Promise<FcmSend
   }
 
   try {
-    const accessToken = await getGoogleOAuth2AccessToken(clientEmail!, privateKey!);
+    const accessToken = await getGoogleOAuth2AccessToken(clientEmail, privateKey);
 
     // Buat data dictionary string-only untuk Flutter
     const stringData: Record<string, string> = {
@@ -196,12 +239,11 @@ export async function sendPushNotification(payload: FcmPayload): Promise<FcmSend
 }
 
 export function getFcmConfigStatus() {
-  const projectId = process.env.FIREBASE_PROJECT_ID;
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY;
-  const isConfigured = Boolean(projectId && clientEmail && privateKey && !privateKey.includes('your-private-key'));
+  const { projectId, isConfigured, reason } = resolveFcmEnvConfig();
   return {
     configured: isConfigured,
     projectId: isConfigured ? projectId : null,
+    expectedProjectId: 'pustakamta',
+    reason,
   };
 }

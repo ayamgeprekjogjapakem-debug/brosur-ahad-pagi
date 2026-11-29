@@ -2,6 +2,9 @@ import { NextResponse, NextRequest } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { computeContentHash } from '@/utils/contentHash';
+import { resolveOpenAiCompatibleTarget } from '@/utils/aiProvider';
+import { resolveKitabFromRawi } from '@/utils/kitabCatalog';
+import { getOrSetCachedValue, invalidateHadistCaches, PUBLIC_CACHE_HEADERS } from '@/utils/hadistCache';
 import {
   expandSearchTerms,
   stripArabicHarakat,
@@ -107,13 +110,105 @@ export async function GET(request: NextRequest) {
     const tahunMulai = searchParams.get('tahun_mulai');
     const tahunAkhir = searchParams.get('tahun_akhir');
     const includeBrosur = searchParams.get('include_brosur') === '1' || searchParams.get('include_brosur') === 'true';
-    const summaryOnly = searchParams.get('summary_only') === '1';
+    const summaryOnly = searchParams.get('summary_only');
+    const fresh = searchParams.get('fresh') === '1';
     const limitParam = searchParams.get('limit');
+    const offsetParam = searchParams.get('offset');
+    const afterIdParam = searchParams.get('after_id')?.trim() || null;
+    const compactMode = searchParams.get('compact') === '1';
     const requestedLimit = limitParam ? Math.max(1, parseInt(limitParam, 10) || 0) : 0;
 
     const supabase = createAdminClient();
 
-    if (summaryOnly) {
+    if (summaryOnly === 'dashboard') {
+      const dashSummary = await getOrSetCachedValue(
+        'api:hadist:dashboard_summary:v1',
+        60 * 1000,
+        async () => {
+          const { data: rpcData, error: rpcErr } = await supabase.rpc('get_hadist_dashboard_summary');
+          if (!rpcErr && rpcData) {
+            return rpcData;
+          }
+
+          // Fallback ringan dengan kolom minimal jika RPC migrasi 10 belum diterapkan
+          const kitabCounts = new Map<string, { name: string; slug: string; total: number }>();
+          let totalHadist = 0;
+          let hadistCount = 0;
+          let quranCount = 0;
+          let verifiedCount = 0;
+          let uncategorizedCount = 0;
+          let bukhariMuslim = 0;
+          let sunanArbaah = 0;
+
+          let from = 0;
+          const pageSize = 1000;
+          while (true) {
+            const { data: rows, error } = await supabase
+              .from('hadist_brosur')
+              .select('rawi_kitab, sumber_jenis, perawi_sumber, nama_surat, status_hadist, kelompok_id')
+              .order('id', { ascending: true })
+              .range(from, from + pageSize - 1);
+            if (error || !rows || rows.length === 0) break;
+
+            for (const r of rows as any[]) {
+              totalHadist++;
+              if (r.status_hadist === 'terverifikasi') verifiedCount++;
+              if (!r.kelompok_id) uncategorizedCount++;
+
+              const resolved = resolveKitabFromRawi(
+                r.rawi_kitab,
+                r.sumber_jenis,
+                r.perawi_sumber,
+                r.nama_surat
+              );
+              if (resolved.isQuran) {
+                quranCount++;
+              } else {
+                hadistCount++;
+                const cur = kitabCounts.get(resolved.slug) || {
+                  name: resolved.nama,
+                  slug: resolved.slug,
+                  total: 0,
+                };
+                cur.total += 1;
+                kitabCounts.set(resolved.slug, cur);
+                if (resolved.slug === 'bukhari' || resolved.slug === 'muslim') bukhariMuslim++;
+                else if (['abu-daud', 'tirmidzi', 'nasai', 'ibnu-majah'].includes(resolved.slug)) sunanArbaah++;
+              }
+            }
+            if (rows.length < pageSize) break;
+            from += pageSize;
+          }
+
+          const topKitab = Array.from(kitabCounts.values())
+            .sort((a, b) => b.total - a.total)
+            .slice(0, 8);
+
+          return {
+            totalHadist,
+            hadistCount,
+            quranCount,
+            verifiedCount,
+            uncategorizedCount,
+            topKitab,
+            sourceBreakdown: {
+              bukhariMuslim,
+              sunanArbaah,
+              quran: quranCount,
+              lainnya: Math.max(0, hadistCount - bukhariMuslim - sunanArbaah),
+            },
+          };
+        },
+        fresh
+      );
+
+      return NextResponse.json(
+        { success: true, ...dashSummary },
+        { headers: fresh ? { 'Cache-Control': 'no-store' } : PUBLIC_CACHE_HEADERS }
+      );
+    }
+
+    if (summaryOnly === '1') {
       const hashPromise = supabase
         .from('system_settings')
         .select('value')
@@ -173,9 +268,11 @@ export async function GET(request: NextRequest) {
       resolvedBrosurId = bMatch?.id || brosurId;
     }
 
-    // Fast-path jika hanya meminta limit kecil tanpa pencarian (misal cek total di Flutter ?limit=1)
+    // Fast-path jika hanya meminta limit kecil tanpa pencarian & tanpa pagination offset/after_id (misal ?limit=1 untuk cek total)
     if (
       requestedLimit > 0 &&
+      offsetParam === null &&
+      !afterIdParam &&
       !search &&
       !resolvedBrosurId &&
       !kelompokId &&
@@ -306,11 +403,17 @@ export async function GET(request: NextRequest) {
         // 3. Jika tidak ada cache, panggil LLM jika setting tersedia
         const { data: settings } = await supabase
           .from('app_settings')
-          .select('openrouter_token, google_ai_token, chat_model')
+          .select('*')
           .eq('id', 1)
           .single();
-          
-        if (settings && (settings.openrouter_token || settings.google_ai_token)) {
+
+        const openAiFallbackTarget = resolveOpenAiCompatibleTarget(
+          settings,
+          settings?.chat_model,
+          'Pustaka MTA'
+        );
+
+        if (settings && (openAiFallbackTarget || settings.google_ai_token)) {
           try {
             let dbContextStr = '';
             const previewTerms = cleanSearch.split(' ').filter(w => w.length > 3);
@@ -361,18 +464,12 @@ export async function GET(request: NextRequest) {
                 const aiData = await aiRes.json();
                 responseText = aiData.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
               }
-            } else if (!isNativeGoogle && settings.openrouter_token) {
-              const token = settings.openrouter_token.trim();
-              const aiRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            } else if (!isNativeGoogle && openAiFallbackTarget) {
+              const aiRes = await fetch(openAiFallbackTarget.endpointUrl, {
                 method: 'POST',
-                headers: {
-                  'Authorization': `Bearer ${token}`,
-                  'Content-Type': 'application/json',
-                  'HTTP-Referer': 'http://localhost:3000',
-                  'X-Title': 'Pustaka MTA'
-                },
+                headers: openAiFallbackTarget.headers,
                 body: JSON.stringify({
-                  model: settings.chat_model || 'google/gemini-2.5-flash',
+                  model: openAiFallbackTarget.model,
                   response_format: { type: 'json_object' },
                   messages: [
                     { role: 'system', content: systemPromptText },
@@ -490,7 +587,14 @@ export async function GET(request: NextRequest) {
     }
 
     // Bangun query hadist_brosur dan paginate per 1000 baris agar tidak terpotong batas default PostgREST
-    const buildHadistQuery = (from: number, to: number, brosurIdChunk?: string[]) => {
+    const buildHadistQuery = (
+      from: number,
+      to: number,
+      brosurIdChunk?: string[],
+      withExactCount = false,
+      keysetAfterId?: string | null,
+      orderAscById = false
+    ) => {
       let q = supabase
         .from('hadist_brosur')
         .select(`
@@ -509,10 +613,21 @@ export async function GET(request: NextRequest) {
           catatan,
           created_at,
           kelompok_hadist(id, nama_kelompok, warna_badge)
-        `)
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .range(from, to);
+        `, withExactCount ? { count: 'exact' } : undefined);
+
+      if (keysetAfterId || orderAscById) {
+        q = q.order('id', { ascending: true });
+        if (keysetAfterId) {
+          q = q.gt('id', keysetAfterId).limit(to - from + 1);
+        } else {
+          q = q.range(from, to);
+        }
+      } else {
+        q = q
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to);
+      }
 
       if (kelompokId && kelompokId !== 'all') {
         if (kelompokId === 'none') {
@@ -529,7 +644,13 @@ export async function GET(request: NextRequest) {
       }
 
       if (rawiKitab && rawiKitab !== 'all') {
-        q = q.or(`rawi_kitab.ilike.%${rawiKitab}%,rawi_teratas.ilike.%${rawiKitab}%`);
+        if (rawiKitab === 'tidak-dikenal') {
+          q = q.or('rawi_kitab.is.null,rawi_kitab.eq.,rawi_kitab.eq.-,rawi_kitab.ilike.%tidak dikenal%');
+        } else if (rawiKitab === 'al-quran' || rawiKitab === 'quran') {
+          q = q.or('sumber_jenis.eq.quran,rawi_kitab.ilike.%qur%,perawi_sumber.ilike.qs%');
+        } else {
+          q = q.or(`rawi_kitab.ilike.%${rawiKitab}%,rawi_teratas.ilike.%${rawiKitab}%`);
+        }
       }
 
       if (statusHadist && statusHadist !== 'all') {
@@ -537,7 +658,7 @@ export async function GET(request: NextRequest) {
       }
 
       if (sumberJenis === 'quran') {
-        q = q.ilike('rawi_kitab', '%qur%');
+        q = q.or('sumber_jenis.eq.quran,rawi_kitab.ilike.%qur%');
       } else if (sumberJenis === 'hadist') {
         q = q.not('rawi_kitab', 'ilike', '%qur%');
       }
@@ -552,8 +673,62 @@ export async function GET(request: NextRequest) {
     let rawItems: any[] = [];
     let error: any = null;
     const pageSize = 1000;
+    const hasKeysetPagination =
+      Boolean(afterIdParam) && !search && yearBrosurIdSet === null;
+    const hasOffsetPagination =
+      !hasKeysetPagination && offsetParam !== null && !search && yearBrosurIdSet === null;
+    const isBatchPaged = hasKeysetPagination || hasOffsetPagination;
+    let pagedTotal = 0;
+    let pagedOffset = 0;
+    let pagedLimit = 0;
+    let pagedHasMore = false;
+    let pagedNextOffset: number | null = null;
+    let pagedNextAfterId: string | null = null;
 
-    if (yearBrosurIdSet !== null && !resolvedBrosurId) {
+    if (hasKeysetPagination) {
+      pagedLimit = requestedLimit > 0 ? Math.min(500, Math.max(1, requestedLimit)) : 150;
+      const { data: pageData, error: pageErr } = await buildHadistQuery(
+        0,
+        pagedLimit - 1,
+        undefined,
+        false,
+        afterIdParam,
+        true
+      );
+      if (pageErr) {
+        error = pageErr;
+      } else {
+        rawItems = pageData || [];
+        pagedHasMore = rawItems.length === pagedLimit;
+        pagedNextAfterId =
+          pagedHasMore && rawItems.length > 0 && rawItems[rawItems.length - 1]?.id
+            ? String(rawItems[rawItems.length - 1].id)
+            : null;
+      }
+    } else if (hasOffsetPagination) {
+      pagedOffset = Math.max(0, parseInt(offsetParam!, 10) || 0);
+      pagedLimit = requestedLimit > 0 ? Math.min(500, Math.max(1, requestedLimit)) : 250;
+      const { data: pageData, error: pageErr, count } = await buildHadistQuery(
+        pagedOffset,
+        pagedOffset + pagedLimit - 1,
+        undefined,
+        true,
+        null,
+        true
+      );
+      if (pageErr) {
+        error = pageErr;
+      } else {
+        rawItems = pageData || [];
+        pagedTotal = count ?? rawItems.length;
+        pagedHasMore = pagedOffset + rawItems.length < pagedTotal;
+        pagedNextOffset = pagedHasMore ? pagedOffset + rawItems.length : null;
+        pagedNextAfterId =
+          pagedHasMore && rawItems.length > 0 && rawItems[rawItems.length - 1]?.id
+            ? String(rawItems[rawItems.length - 1].id)
+            : null;
+      }
+    } else if (yearBrosurIdSet !== null && !resolvedBrosurId) {
       const yearIds = Array.from(yearBrosurIdSet);
       if (yearIds.length > 0) {
         // Chunk filter brosur_id per 150 agar URL query PostgREST tetap aman
@@ -761,12 +936,32 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const finalItems = requestedLimit > 0 ? sortedData.slice(0, requestedLimit) : sortedData;
+    const rawFinalItems = requestedLimit > 0 ? sortedData.slice(0, requestedLimit) : sortedData;
+    const finalItems = compactMode
+      ? rawFinalItems.map((row: any) => {
+          const leaned: Record<string, any> = {};
+          for (const [k, v] of Object.entries(row)) {
+            if (v !== null && v !== undefined && v !== '') {
+              leaned[k] = v;
+            }
+          }
+          return leaned;
+        })
+      : rawFinalItems;
 
     return NextResponse.json({ 
       items: finalItems,
-      total: sortedData.length,
-      count: sortedData.length,
+      total: hasOffsetPagination ? pagedTotal : sortedData.length,
+      count: finalItems.length,
+      ...(isBatchPaged
+        ? {
+            offset: pagedOffset,
+            limit: pagedLimit,
+            has_more: pagedHasMore,
+            next_offset: pagedNextOffset,
+            next_after_id: pagedNextAfterId,
+          }
+        : {}),
       suggestions: (request as any)._aiSuggestions || [],
       ai_data: (request as any)._aiData || null,
       ai_status: (request as any)._aiStatus || 'inactive',
@@ -852,6 +1047,8 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      invalidateHadistCaches();
+
       // Simpan hash teks_bersih terbaru untuk setiap brosur yang disimpan
       try {
         const savedBrosurIds = Array.from(new Set(payload.map((p: any) => p.brosur_id).filter(Boolean)));
@@ -920,13 +1117,83 @@ export async function POST(request: NextRequest) {
       .select()
       .single();
 
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+
+      invalidateHadistCaches();
+      return NextResponse.json({ success: true, item: data });
+    } catch (err: any) {
+      console.error('Error POST /api/hadist/items:', err);
+      return NextResponse.json({ error: err.message || 'Terjadi kesalahan internal' }, { status: 500 });
+    }
+}
+
+export async function PATCH(request: NextRequest) {
+  try {
+    const body = await request.json();
+    const {
+      id,
+      ids,
+      kelompok_id,
+      rawi_kitab,
+      sumber_jenis,
+      nama_surat,
+      no_ayat,
+      juz,
+      halaman,
+      no_hadist,
+      perawi_sumber,
+      rawi_teratas,
+      status_hadist,
+    } = body;
+
+    const targetIds: string[] = Array.isArray(ids)
+      ? ids.filter((v: any) => typeof v === 'string' && v.trim().length > 0)
+      : id
+        ? [String(id)]
+        : [];
+
+    if (targetIds.length === 0) {
+      return NextResponse.json({ error: 'id atau ids wajib diisi.' }, { status: 400 });
     }
 
-    return NextResponse.json({ success: true, item: data });
+    const updateFields: Record<string, any> = {};
+    if (kelompok_id !== undefined) updateFields.kelompok_id = kelompok_id || null;
+    if (rawi_kitab !== undefined) updateFields.rawi_kitab = rawi_kitab?.trim() || 'Sumber Tidak Dikenal';
+    if (sumber_jenis !== undefined) updateFields.sumber_jenis = sumber_jenis;
+    if (nama_surat !== undefined) updateFields.nama_surat = nama_surat?.trim() || null;
+    if (no_ayat !== undefined) updateFields.no_ayat = no_ayat?.trim() || null;
+    if (juz !== undefined) updateFields.juz = juz?.toString().trim() || null;
+    if (halaman !== undefined) updateFields.halaman = halaman?.toString().trim() || null;
+    if (no_hadist !== undefined) updateFields.no_hadist = no_hadist?.toString().trim() || null;
+    if (perawi_sumber !== undefined) updateFields.perawi_sumber = perawi_sumber?.trim() || null;
+    if (rawi_teratas !== undefined) updateFields.rawi_teratas = rawi_teratas?.trim() || null;
+    if (status_hadist !== undefined) updateFields.status_hadist = status_hadist;
+
+    if (Object.keys(updateFields).length === 0) {
+      return NextResponse.json({ error: 'Tidak ada field yang diperbarui.' }, { status: 400 });
+    }
+
+    const supabase = createAdminClient();
+    let updatedCount = 0;
+    for (let i = 0; i < targetIds.length; i += 200) {
+      const chunk = targetIds.slice(i, i + 200);
+      const { data: upd, error: updErr } = await supabase
+        .from('hadist_brosur')
+        .update(updateFields)
+        .in('id', chunk)
+        .select('id');
+      if (updErr) {
+        return NextResponse.json({ error: updErr.message }, { status: 500 });
+      }
+      updatedCount += upd?.length || chunk.length;
+    }
+
+    invalidateHadistCaches();
+    return NextResponse.json({ success: true, updatedCount });
   } catch (err: any) {
-    console.error('Error POST /api/hadist/items:', err);
+    console.error('Error PATCH /api/hadist/items:', err);
     return NextResponse.json({ error: err.message || 'Terjadi kesalahan internal' }, { status: 500 });
   }
 }
@@ -984,6 +1251,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
+    invalidateHadistCaches();
     return NextResponse.json({ success: true, item: data });
   } catch (err: any) {
     console.error('Error PUT /api/hadist/items:', err);
@@ -1037,6 +1305,7 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
+    invalidateHadistCaches();
     return NextResponse.json({ success: true, message: 'Hadist berhasil dihapus.' });
   } catch (err: any) {
     console.error('Error DELETE /api/hadist/items:', err);

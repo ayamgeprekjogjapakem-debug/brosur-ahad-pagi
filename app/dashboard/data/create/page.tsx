@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, Suspense } from 'react';
 import { createClient } from '@/utils/supabase/client';
-import { Loader2, ArrowLeft, Save, FolderArchive } from 'lucide-react';
+import { Loader2, ArrowLeft, Save, FolderArchive, BellRing } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 
@@ -12,6 +12,7 @@ function CreateBrosurForm() {
   const [slug, setSlug] = useState('');
   const [konten, setKonten] = useState('');
   const [folderId, setFolderId] = useState('');
+  const [sendPushNotif, setSendPushNotif] = useState(true);
   
   const [folders, setFolders] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -114,6 +115,25 @@ function CreateBrosurForm() {
       setErrorMsg(`Gagal menyimpan: ${error.message}`);
       setLoading(false);
     } else {
+      if (sendPushNotif) {
+        try {
+          await fetch('/api/notifications/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              targetType: 'topic',
+              target: 'brosur_baru',
+              title: `📖 Brosur Baru: ${judul.trim()}`,
+              body: `Telah terbit edisi tahun ${tahun}. Ketuk untuk membaca materi brosur.`,
+              screen: 'detail_brosur',
+              slug: slug.trim(),
+              itemId: id,
+            }),
+          });
+        } catch (notifErr) {
+          console.warn('Gagal memicu push notification dari Super Admin:', notifErr);
+        }
+      }
       router.push('/dashboard/data');
     }
   };
@@ -203,6 +223,24 @@ function CreateBrosurForm() {
             rows={15}
             className="w-full bg-zinc-50  border border-zinc-200  rounded-xl py-3 px-4 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent font-mono text-sm custom-scrollbar resize-y"
           ></textarea>
+        </div>
+
+        <div className="mb-6 p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-xl bg-emerald-600 text-white shrink-0">
+              <BellRing size={18} />
+            </div>
+            <div>
+              <p className="font-bold text-sm text-zinc-900">Kirim Push Notification (FCM) ke Aplikasi Mobile</p>
+              <p className="text-xs text-zinc-600">Otomatis siarkan pemberitahuan brosur baru ke HP pengguna setelah tersimpan.</p>
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={sendPushNotif}
+            onChange={(e) => setSendPushNotif(e.target.checked)}
+            className="w-5 h-5 accent-emerald-600 cursor-pointer shrink-0"
+          />
         </div>
 
         <div className="flex justify-end">

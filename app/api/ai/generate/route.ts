@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { resolveOpenAiCompatibleTarget } from '@/utils/aiProvider';
 
 export async function POST(request: Request) {
   try {
@@ -16,7 +17,7 @@ export async function POST(request: Request) {
 
     const { data: settings } = await supabase
       .from('app_settings')
-      .select('ai_enabled, openrouter_token, google_ai_token, chat_model, material_model')
+      .select('*')
       .eq('id', 1)
       .single();
 
@@ -24,14 +25,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Fitur AI sedang dinonaktifkan oleh administrator.' }, { status: 403 });
     }
 
-    const openRouterKey = settings.openrouter_token || process.env.OPENROUTER_API_KEY;
-    const googleAiKey = settings.google_ai_token || process.env.GOOGLE_AI_API_KEY;
-
-    if (!openRouterKey && !googleAiKey) {
-      return NextResponse.json({ error: 'API Key AI belum dikonfigurasi di Pengaturan AI.' }, { status: 500 });
-    }
-
     const selectedModel = settings.material_model || settings.chat_model || 'google/gemini-2.5-flash';
+    const aiTarget = resolveOpenAiCompatibleTarget(settings, selectedModel, 'Ulil Albab Kajian Generator');
+
+    if (!aiTarget) {
+      return NextResponse.json({ error: 'API Key AI (SumoPod, DeepSeek, atau OpenRouter) belum dikonfigurasi di Pengaturan AI.' }, { status: 500 });
+    }
 
     // System Prompt Terstruktur khusus penyusunan materi kajian MTA
     const systemPrompt = `Anda adalah Asisten Penyusun Materi Kajian Islam Pustaka MTA.
@@ -55,17 +54,12 @@ PEDOMAN PENYUSUNAN:
       ? `REFERENSI NASKAH BROSUR MTA:\n${safeReferenceText}\n\n---\nPETUNJUK PENYUSUNAN:\n${userPrompt}`
       : userPrompt;
 
-    // Eksekusi pemanggilan AI via OpenRouter (atau fallback Google Gemini)
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    // Eksekusi pemanggilan AI sesuai provider aktif (SumoPod / DeepSeek / OpenRouter)
+    const response = await fetch(aiTarget.endpointUrl, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${openRouterKey}`,
-        'HTTP-Referer': 'https://www.ulilalbab.fun',
-        'X-Title': 'Ulil Albab Kajian Generator',
-      },
+      headers: aiTarget.headers,
       body: JSON.stringify({
-        model: selectedModel.replace('-native', ''),
+        model: aiTarget.model.replace(/-native$/, ''),
         messages: [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userContent }

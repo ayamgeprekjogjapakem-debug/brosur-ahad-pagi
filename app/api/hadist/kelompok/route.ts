@@ -1,5 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { createAdminClient } from '@/utils/supabase/admin';
+import { getOrSetCachedValue, invalidateHadistCaches, PUBLIC_CACHE_HEADERS } from '@/utils/hadistCache';
+import { resolveKitabFromRawi } from '@/utils/kitabCatalog';
 
 const DEFAULT_THEMES = [
   { nama_kelompok: 'Aqidah & Tauhid', deskripsi: 'Dalil tentang keimanan, tauhid, syirik, rukun iman, dan sifat Allah.', warna_badge: 'purple' },
@@ -31,99 +33,120 @@ const THEME_KEYWORDS: Record<string, string[]> = {
   'hari akhir': ['kiamat', 'kubur', 'mati', 'kematian', 'jenazah', 'surga', 'neraka', 'hisab', 'syafaat', 'akhirat', 'dajjal', 'mahsyar'],
 };
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const supabase = createAdminClient();
+    const { searchParams } = new URL(request.url);
+    const fresh = searchParams.get('fresh') === '1';
 
-    // Ambil semua kelompok hadist
-    const { data: kelompokList, error } = await supabase
-      .from('kelompok_hadist')
-      .select('*')
-      .order('nama_kelompok', { ascending: true });
-
-    if (error) {
-      const isMissingTable =
-        error.code === '42P01' ||
-        error.message?.includes('does not exist') ||
-        error.message?.includes('schema cache');
-
-      if (isMissingTable) {
-        return NextResponse.json(
-          {
-            error: 'TABLE_NOT_FOUND',
-            message: 'Tabel kelompok_hadist belum dibuat di database Supabase.',
-          },
-          { status: 404 }
-        );
-      }
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    }
-
-    // Paginate seluruh hadist_brosur agar statistik tidak terpotong batas 1.000 baris
-    const statsMap: Record<string, { totalHadist: number; uniqueBrosurs: Set<string> }> = {};
-    const globalUniqueBrosurs = new Set<string>();
-    let totalHadistCount = 0;
-    let categorizedCount = 0;
-    let uncategorizedCount = 0;
-
-    let from = 0;
-    const pageSize = 1000;
-    while (true) {
-      const { data: page, error: hErr } = await supabase
-        .from('hadist_brosur')
-        .select('id, kelompok_id, brosur_id')
-        .order('id', { ascending: true })
-        .range(from, from + pageSize - 1);
-
-      if (hErr || !page || page.length === 0) break;
-
-      for (const item of page as any[]) {
-        totalHadistCount++;
-        if (item.brosur_id) globalUniqueBrosurs.add(item.brosur_id);
-
-        if (item.kelompok_id) {
-          categorizedCount++;
-          if (!statsMap[item.kelompok_id]) {
-            statsMap[item.kelompok_id] = { totalHadist: 0, uniqueBrosurs: new Set<string>() };
-          }
-          statsMap[item.kelompok_id].totalHadist++;
-          if (item.brosur_id) {
-            statsMap[item.kelompok_id].uniqueBrosurs.add(item.brosur_id);
-          }
-        } else {
-          uncategorizedCount++;
+    const resultPayload = await getOrSetCachedValue(
+      'api:hadist:kelompok:summary:v1',
+      60 * 1000,
+      async () => {
+        // Jalur cepat 1: PostgreSQL RPC get_kelompok_summary() (< 20ms)
+        const { data: rpcData, error: rpcErr } = await supabase.rpc('get_kelompok_summary');
+        if (!rpcErr && rpcData && rpcData.kelompok) {
+          return rpcData;
         }
-      }
 
-      if (page.length < pageSize) break;
-      from += pageSize;
-    }
+        const { data: kelompokList, error } = await supabase
+          .from('kelompok_hadist')
+          .select('*')
+          .order('nama_kelompok', { ascending: true });
 
-    const enrichedKelompok = (kelompokList || []).map((k: any) => {
-      const stat = statsMap[k.id] || { totalHadist: 0, uniqueBrosurs: new Set<string>() };
-      return {
-        ...k,
-        stats: {
-          totalHadist: stat.totalHadist,
-          totalBrosur: stat.uniqueBrosurs.size,
-        },
-      };
-    });
+        if (error) {
+          throw error;
+        }
 
-    return NextResponse.json(
-      {
-        kelompok: enrichedKelompok,
-        globalStats: {
-          totalKelompok: enrichedKelompok.length,
-          totalHadist: totalHadistCount,
-          categorizedCount,
-          uncategorizedCount,
-          totalBrosur: globalUniqueBrosurs.size,
-        },
+        const statsMap: Record<string, { totalHadist: number; uniqueBrosurs: Set<string> }> = {};
+        const globalUniqueBrosurs = new Set<string>();
+        let totalHadistCount = 0;
+        let categorizedCount = 0;
+        let uncategorizedCount = 0;
+        let unknownKitabCount = 0;
+        let quranCount = 0;
+
+        let from = 0;
+        const pageSize = 1000;
+        while (true) {
+          const { data: page, error: hErr } = await supabase
+            .from('hadist_brosur')
+            .select('id, kelompok_id, brosur_id, rawi_kitab, sumber_jenis, perawi_sumber, nama_surat')
+            .order('id', { ascending: true })
+            .range(from, from + pageSize - 1);
+
+          if (hErr || !page || page.length === 0) break;
+
+          for (const item of page as any[]) {
+            totalHadistCount++;
+            if (item.brosur_id) globalUniqueBrosurs.add(item.brosur_id);
+            const rk = resolveKitabFromRawi(item.rawi_kitab, item.sumber_jenis, item.perawi_sumber, item.nama_surat);
+            if (rk.slug === 'tidak-dikenal') unknownKitabCount++;
+            if (rk.isQuran) quranCount++;
+
+            if (item.kelompok_id) {
+              categorizedCount++;
+              if (!statsMap[item.kelompok_id]) {
+                statsMap[item.kelompok_id] = { totalHadist: 0, uniqueBrosurs: new Set<string>() };
+              }
+              statsMap[item.kelompok_id].totalHadist++;
+              if (item.brosur_id) {
+                statsMap[item.kelompok_id].uniqueBrosurs.add(item.brosur_id);
+              }
+            } else {
+              uncategorizedCount++;
+            }
+          }
+
+          if (page.length < pageSize) break;
+          from += pageSize;
+        }
+
+        const enrichedKelompok = (kelompokList || []).map((k: any) => {
+          const stat = statsMap[k.id] || { totalHadist: 0, uniqueBrosurs: new Set<string>() };
+          return {
+            ...k,
+            stats: {
+              totalHadist: stat.totalHadist,
+              totalBrosur: stat.uniqueBrosurs.size,
+            },
+          };
+        });
+
+        return {
+          kelompok: enrichedKelompok,
+          globalStats: {
+            totalKelompok: enrichedKelompok.length,
+            totalHadist: totalHadistCount,
+            categorizedCount,
+            uncategorizedCount,
+            totalBrosur: globalUniqueBrosurs.size,
+            unknownKitabCount,
+            quranCount,
+          },
+        };
       },
-      { headers: { 'Cache-Control': 'no-store' } }
+      fresh
     );
+
+    return NextResponse.json(resultPayload, {
+      headers: fresh ? { 'Cache-Control': 'no-store' } : PUBLIC_CACHE_HEADERS,
+    });
   } catch (err: any) {
+    const isMissingTable =
+      err?.code === '42P01' ||
+      err?.message?.includes('does not exist') ||
+      err?.message?.includes('schema cache');
+
+    if (isMissingTable) {
+      return NextResponse.json(
+        {
+          error: 'TABLE_NOT_FOUND',
+          message: 'Tabel kelompok_hadist belum dibuat di database Supabase.',
+        },
+        { status: 404 }
+      );
+    }
     console.error('Error GET /api/hadist/kelompok:', err);
     return NextResponse.json({ error: err.message || 'Terjadi kesalahan internal' }, { status: 500 });
   }
@@ -151,6 +174,8 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: insErr.message }, { status: 500 });
         }
       }
+
+      invalidateHadistCaches();
 
       return NextResponse.json({
         success: true,
@@ -263,6 +288,7 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      invalidateHadistCaches();
       return NextResponse.json({
         success: true,
         assignedCount,

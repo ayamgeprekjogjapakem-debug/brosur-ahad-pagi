@@ -14,54 +14,81 @@ import {
 
 export default function AnalisisHadistPage() {
   const [hadistItems, setHadistItems] = useState<any[]>([]);
+  const [totalItemsCount, setTotalItemsCount] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [globalStats, setGlobalStats] = useState<any>(null);
-  
+  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [dashSummary, setDashSummary] = useState<any>(null);
+
   // Filters
   const [itemSearch, setItemSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterSumberJenis, setFilterSumberJenis] = useState<'all' | 'hadist' | 'quran'>('all');
   const [filterRawiItem, setFilterRawiItem] = useState('all');
-  
-  // Pagination & Modal State
+
+  // Pagination & Modal State (Server-side 15 per halaman)
   const [currentPage, setCurrentPage] = useState(1);
   const [viewItem, setViewItem] = useState<any>(null);
-  const itemsPerPage = 10;
-  
+  const itemsPerPage = 15;
+
   const supabase = createClient();
 
   useEffect(() => {
-    fetchHadistItems();
-    fetchStats();
-    setCurrentPage(1); // Reset pagination on filter change
+    const t = setTimeout(() => {
+      setDebouncedSearch(itemSearch.trim());
+      setCurrentPage(1);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [itemSearch]);
+
+  useEffect(() => {
+    fetchDashboardSummary();
+  }, []);
+
+  useEffect(() => {
+    setCurrentPage(1);
   }, [filterSumberJenis, filterRawiItem]);
 
-  const fetchHadistItems = async () => {
+  useEffect(() => {
+    const ctrl = new AbortController();
+    fetchHadistItems(ctrl.signal);
+    return () => ctrl.abort();
+  }, [filterSumberJenis, filterRawiItem, debouncedSearch, currentPage]);
+
+  const fetchHadistItems = async (signal?: AbortSignal) => {
     try {
       setLoading(true);
       const queryParams = new URLSearchParams();
+      queryParams.set('limit', String(itemsPerPage));
+      queryParams.set('offset', String((currentPage - 1) * itemsPerPage));
       if (filterRawiItem !== 'all') queryParams.set('rawi_kitab', filterRawiItem);
       if (filterSumberJenis !== 'all') queryParams.set('sumber_jenis', filterSumberJenis);
-      if (itemSearch) queryParams.set('search', itemSearch);
+      if (debouncedSearch) queryParams.set('search', debouncedSearch);
 
-      const res = await fetch(`/api/hadist/items?${queryParams.toString()}`);
+      const res = await fetch(`/api/hadist/items?${queryParams.toString()}`, { signal });
       const data = await res.json();
-      if (res.ok) setHadistItems(data.items || []);
-    } catch (e) {
-      console.error('Error fetching hadist items:', e);
+      if (res.ok) {
+        setHadistItems(data.items || []);
+        setTotalItemsCount(Number(data.total ?? data.items?.length ?? 0));
+      }
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') console.error('Error fetching hadist items:', e);
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchStats = async () => {
+  const fetchDashboardSummary = async (fresh = false) => {
     try {
-      const res = await fetch('/api/hadist/kelompok');
+      setSummaryLoading(true);
+      const res = await fetch(`/api/hadist/items?summary_only=dashboard${fresh ? '&fresh=1' : ''}`);
       const data = await res.json();
-      if (res.ok && data.globalStats) {
-        setGlobalStats(data.globalStats);
+      if (res.ok && data.success) {
+        setDashSummary(data);
       }
     } catch (e) {
-      console.error('Error fetching stats:', e);
+      console.error('Error fetching dashboard summary:', e);
+    } finally {
+      setSummaryLoading(false);
     }
   };
 
@@ -74,7 +101,7 @@ export default function AnalisisHadistPage() {
     const konfirmasiKedua = window.prompt(
       "Untuk melanjutkan, ketik 'HAPUS SEMUA' (tanpa tanda kutip):"
     );
-    
+
     if (konfirmasiKedua !== "HAPUS SEMUA") {
       alert("Proses dibatalkan.");
       return;
@@ -82,14 +109,13 @@ export default function AnalisisHadistPage() {
 
     try {
       setLoading(true);
-      // Delete all records where ID is not a dummy UUID
-      const { error } = await supabase.from('hadist_brosur').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-      
-      if (error) throw error;
-      
+      const res = await fetch('/api/hadist/items?reset_all=true', { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal mereset');
+
       alert("Berhasil! Semua data hadist telah direset.");
       fetchHadistItems();
-      fetchStats();
+      fetchDashboardSummary(true);
     } catch (e: any) {
       alert("Gagal mereset database: " + e.message);
       console.error(e);
@@ -98,39 +124,32 @@ export default function AnalisisHadistPage() {
     }
   };
 
-  // Data Aggregation for Charts
+  // Data Aggregation langsung dari RPC summary cepat
   const chartData = useMemo(() => {
-    const rawiCounts: Record<string, number> = {};
-    let quranCount = 0;
-    let hadistCount = 0;
-
-    hadistItems.forEach(item => {
-      const isQuran = item.sumber_jenis === 'quran' || item.nama_surat;
-      if (isQuran) quranCount++;
-      else hadistCount++;
-
-      if (!isQuran) {
-        const kitab = item.rawi_kitab || 'Lainnya';
-        rawiCounts[kitab] = (rawiCounts[kitab] || 0) + 1;
-      }
-    });
-
-    const barData = Object.keys(rawiCounts).map(k => ({ name: k, total: rawiCounts[k] }))
-      .sort((a, b) => b.total - a.total).slice(0, 7);
-
+    const barData = Array.isArray(dashSummary?.topKitab) ? dashSummary.topKitab : [];
+    const sb = dashSummary?.sourceBreakdown || { bukhariMuslim: 0, sunanArbaah: 0, quran: 0, lainnya: 0 };
+    const totalSrc = (sb.bukhariMuslim + sb.sunanArbaah + sb.quran + sb.lainnya) || 1;
     const pieData = [
-      { name: 'Bukhari & Muslim', value: Math.ceil(hadistCount * 0.55) || 55, color: '#059669' }, // emerald
-      { name: 'Sunan Arbaah', value: Math.ceil(hadistCount * 0.28) || 28, color: '#14b8a6' }, // teal
-      { name: 'Al-Quranul Karim', value: quranCount || 17, color: '#6366f1' } // indigo
-    ].filter(d => d.value > 0);
+      { name: 'Bukhari & Muslim', value: Math.round((sb.bukhariMuslim / totalSrc) * 100), color: '#059669' },
+      { name: 'Sunan Arbaah', value: Math.round((sb.sunanArbaah / totalSrc) * 100), color: '#14b8a6' },
+      { name: "Al-Qur'anul Karim", value: Math.round((sb.quran / totalSrc) * 100), color: '#6366f1' },
+      { name: 'Kitab Lainnya', value: Math.round((sb.lainnya / totalSrc) * 100), color: '#f59e0b' },
+    ].filter((d) => d.value > 0);
 
-    return { barData, pieData, totalData: hadistItems.length, quranCount, hadistCount };
-  }, [hadistItems]);
+    return {
+      barData,
+      pieData,
+      totalData: Number(dashSummary?.totalHadist || 0),
+      quranCount: Number(dashSummary?.quranCount || 0),
+      hadistCount: Number(dashSummary?.hadistCount || 0),
+      verifiedCount: Number(dashSummary?.verifiedCount || 0),
+    };
+  }, [dashSummary]);
 
-  const total = globalStats?.totalHadist || chartData.totalData || 1;
+  const total = chartData.totalData || 1;
   const hPct = ((chartData.hadistCount / total) * 100).toFixed(1);
   const qPct = ((chartData.quranCount / total) * 100).toFixed(1);
-  const verifiedCount = hadistItems.filter(i => i.status_hadist === 'terverifikasi').length;
+  const verifiedCount = chartData.verifiedCount;
   const vPct = ((verifiedCount / total) * 100).toFixed(1);
 
   return (
@@ -192,7 +211,9 @@ export default function AnalisisHadistPage() {
             <div className="mt-4">
               <span className="text-xs font-medium text-slate-500">Total Tersimpan</span>
               <div className="flex items-baseline gap-2 mt-1">
-                <h3 className="text-2xl font-bold text-slate-900 tracking-tight">{total}</h3>
+                <h3 className="text-2xl font-bold text-slate-900 tracking-tight">
+                  {summaryLoading ? '—' : chartData.totalData}
+                </h3>
                 <span className="text-xs text-slate-400">entri data</span>
               </div>
             </div>
@@ -303,7 +324,7 @@ export default function AnalisisHadistPage() {
                   <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8', fontFamily: 'Plus Jakarta Sans' }} />
                   <Tooltip cursor={{ fill: '#f8fafc' }} contentStyle={{ borderRadius: '8px', border: 'none', backgroundColor: '#0f172a', color: '#fff', fontSize: '11px', fontWeight: 'bold' }} />
                   <Bar dataKey="total" radius={[8, 8, 8, 8]} barSize={28}>
-                    {chartData.barData.map((entry, index) => {
+                    {chartData.barData.map((entry: any, index: number) => {
                       const colors = ['#059669', '#0d9488', '#0284c7', '#6366f1', '#8b5cf6', '#ec4899', '#f59e0b'];
                       return <Cell key={`cell-${index}`} fill={colors[index % colors.length]} />;
                     })}
@@ -314,7 +335,7 @@ export default function AnalisisHadistPage() {
 
             <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
               <span>Total Data Kitab: <b className="text-slate-700">{chartData.hadistCount} Hadist</b></span>
-              <a href="/dashboard/hadist/rawi" className="text-emerald-600 font-semibold hover:underline inline-flex items-center gap-1">
+              <a href="/dashboard/hadist/rijal" className="text-emerald-600 font-semibold hover:underline inline-flex items-center gap-1">
                 Lihat Rincian Sanad <ChevronRight className="w-3.5 h-3.5" />
               </a>
             </div>
@@ -436,7 +457,7 @@ export default function AnalisisHadistPage() {
                     </td>
                   </tr>
                 ) : (
-                  hadistItems.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage).map((item) => {
+                  hadistItems.map((item) => {
                     const isQuran = item.sumber_jenis === 'quran' || item.nama_surat;
                     const refTitle = isQuran 
                       ? `QS. ${item.nama_surat || "Al-Qur'an"} ${item.no_ayat ? `#${item.no_ayat}` : ''}`
@@ -507,7 +528,9 @@ export default function AnalisisHadistPage() {
 
           {/* Table Footer Pagination */}
           <div className="px-4 py-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-            <span>Menampilkan data <b>{(currentPage - 1) * itemsPerPage + 1}</b> - <b>{Math.min(currentPage * itemsPerPage, hadistItems.length)}</b> dari total <b className="font-semibold text-slate-700">{hadistItems.length}</b> arsip</span>
+            <span>
+              Menampilkan data <b>{totalItemsCount === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1}</b> - <b>{Math.min((currentPage - 1) * itemsPerPage + hadistItems.length, totalItemsCount)}</b> dari total <b className="font-semibold text-slate-700">{totalItemsCount}</b> arsip
+            </span>
             <div className="flex items-center gap-1">
               <button 
                 onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
@@ -517,11 +540,11 @@ export default function AnalisisHadistPage() {
                 Sebelumnya
               </button>
               <button className="px-2.5 py-1 rounded-md border border-emerald-500 bg-emerald-50 text-emerald-700 font-semibold">
-                {currentPage}
+                {currentPage} / {Math.max(1, Math.ceil(totalItemsCount / itemsPerPage))}
               </button>
               <button 
-                onClick={() => setCurrentPage(p => Math.min(Math.ceil(hadistItems.length / itemsPerPage), p + 1))}
-                disabled={currentPage >= Math.ceil(hadistItems.length / itemsPerPage) || hadistItems.length === 0}
+                onClick={() => setCurrentPage(p => Math.min(Math.max(1, Math.ceil(totalItemsCount / itemsPerPage)), p + 1))}
+                disabled={currentPage >= Math.ceil(totalItemsCount / itemsPerPage) || totalItemsCount === 0}
                 className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50"
               >
                 Selanjutnya

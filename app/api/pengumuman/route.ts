@@ -1,13 +1,11 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
+import { createAdminClient } from '@/utils/supabase/admin';
 import { sendPushNotification } from '@/utils/fcm';
-
-// Fallback in-memory storage jika tabel Supabase belum dieksekusi
-let memoryPengumuman: any[] = [];
 
 export async function GET(request: Request) {
   try {
-    const supabase = await createClient();
+    const supabase = createAdminClient();
     const { searchParams } = new URL(request.url);
     const onlyActive = searchParams.get('active') === 'true';
 
@@ -23,16 +21,21 @@ export async function GET(request: Request) {
 
     const { data, error } = await query;
 
-    if (!error && data) {
-      return NextResponse.json({ success: true, data });
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    // Fallback ke in-memory jika tabel pengumuman belum dibuat di Supabase
-    return NextResponse.json({
-      success: true,
-      data: onlyActive ? memoryPengumuman.filter((p) => p.is_active) : memoryPengumuman,
-      isFallback: true,
+    const normalized = (data || []).map((row: any) => {
+      if (!row.brosur_slug && typeof row.konten === 'string') {
+        const match = row.konten.match(/\]\(\/brosur\/([^)\s]+)\)/);
+        if (match?.[1]) {
+          return { ...row, brosur_slug: match[1] };
+        }
+      }
+      return row;
     });
+
+    return NextResponse.json({ success: true, data: normalized });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
@@ -59,6 +62,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Forbidden: Khusus Admin & Super Admin' }, { status: 403 });
     }
 
+    const adminSupabase = createAdminClient();
     const body = await request.json();
     const {
       judul,
@@ -81,7 +85,7 @@ export async function POST(request: Request) {
       .toLowerCase()
       .replace(/[^\w\s-]/g, '')
       .replace(/\s+/g, '-');
-    const slug = `${baseSlug}-${Date.now().toString().slice(-4)}`;
+    const slug = `${baseSlug || 'pengumuman'}-${Date.now().toString().slice(-4)}`;
 
     const authorName = profile?.name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'Admin';
 
@@ -108,7 +112,7 @@ export async function POST(request: Request) {
 
         // Catat ke tabel push_notification_logs agar muncul di riwayat notifikasi
         try {
-          await supabase.from('push_notification_logs').insert([
+          await adminSupabase.from('push_notification_logs').insert([
             {
               title: judul,
               body: ringkasan || konten.substring(0, 140),
@@ -134,7 +138,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const newPengumuman = {
+    const insertPayload: Record<string, any> = {
       id: crypto.randomUUID(),
       judul,
       slug,
@@ -154,27 +158,45 @@ export async function POST(request: Request) {
       updated_at: new Date().toISOString(),
     };
 
-    // Simpan ke Supabase tabel pengumuman
-    const { data, error } = await supabase
-      .from('pengumuman')
-      .insert([newPengumuman])
-      .select()
-      .single();
+    // Simpan ke Supabase dengan auto-prune kolom yang belum ada di schema DB (misal brosur_slug)
+    let savedData: any = null;
+    let insertError: any = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { data, error } = await adminSupabase
+        .from('pengumuman')
+        .insert([insertPayload])
+        .select()
+        .single();
 
-    if (error) {
-      console.warn('Gagal menyimpan ke Supabase (menggunakan fallback in-memory):', error.message);
-      memoryPengumuman.unshift(newPengumuman);
-      return NextResponse.json({
-        success: true,
-        data: newPengumuman,
-        fcm: fcmResult,
-        note: 'Tersimpan (Mode Fallback / Tabel Supabase belum dibuat)',
-      });
+      if (!error && data) {
+        savedData = data;
+        insertError = null;
+        break;
+      }
+
+      insertError = error;
+      const msg = error?.message || '';
+      const missingColMatch =
+        msg.match(/Could not find the '([^']+)' column of 'pengumuman'/i) ||
+        msg.match(/column ["']?([a-zA-Z0-9_]+)["']? of relation ["']?pengumuman["']? does not exist/i);
+
+      if (missingColMatch?.[1] && missingColMatch[1] in insertPayload) {
+        delete insertPayload[missingColMatch[1]];
+        continue;
+      }
+      break;
+    }
+
+    if (insertError || !savedData) {
+      return NextResponse.json(
+        { error: `Gagal menyimpan pengumuman ke database: ${insertError?.message || 'Unknown error'}` },
+        { status: 500 }
+      );
     }
 
     return NextResponse.json({
       success: true,
-      data,
+      data: savedData,
       fcm: fcmResult,
     });
   } catch (err: any) {

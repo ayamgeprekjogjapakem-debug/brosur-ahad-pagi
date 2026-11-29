@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Key, X, Loader2, CheckCircle2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { formatAccessCode } from '@/utils/accessCodeHelper';
+import { formatAccessCode, formatAccessCodeInput, isValidAccessCodeFormat } from '@/utils/accessCodeHelper';
 
 interface AccessCodeModalProps {
   isOpen: boolean;
@@ -30,8 +30,13 @@ export default function AccessCodeModal({ isOpen, onClose, onSuccess, unclosable
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!code.trim()) {
+    const normalizedCode = formatAccessCode(code);
+    if (!normalizedCode) {
       setError('Kode akses tidak boleh kosong');
+      return;
+    }
+    if (!isValidAccessCodeFormat(normalizedCode)) {
+      setError('Format kode harus diawali 3 karakter lalu tanda "-" (contoh: MTA-543234)');
       return;
     }
 
@@ -42,7 +47,7 @@ export default function AccessCodeModal({ isOpen, onClose, onSuccess, unclosable
       const res = await fetch('/api/access-codes/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: code.trim() }),
+        body: JSON.stringify({ code: normalizedCode }),
       });
 
       const data = await res.json();
@@ -143,11 +148,14 @@ export default function AccessCodeModal({ isOpen, onClose, onSuccess, unclosable
                       <input
                         type="text"
                         value={code}
-                        onChange={(e) => setCode(formatAccessCode(e.target.value))}
-                        placeholder="Masukkan Kode (cth: MTA-XXXXXX)"
+                        onChange={(e) => setCode(formatAccessCodeInput(e.target.value, code))}
+                        placeholder="Masukkan Kode (cth: MTA-543234)"
                         maxLength={13}
                         className="w-full px-4 py-3.5 bg-zinc-50/50 border border-zinc-200 rounded-xl font-mono text-center text-lg font-bold tracking-wider text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:bg-white transition-all uppercase"
                       />
+                      <p className="text-[11px] text-zinc-400 text-center mt-1.5">
+                        Tanda <code className="font-mono font-semibold text-zinc-600">-</code> otomatis ditambahkan setelah 3 huruf/angka awal sesuai daftar Kode Akses.
+                      </p>
                     </div>
                     {error && (
                       <p className="text-red-500 text-sm font-medium text-center bg-red-50 py-2 rounded-lg border border-red-100">

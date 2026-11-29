@@ -2,8 +2,20 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { ChevronLeft, ChevronRight, BookOpen, Search, ShieldCheck, ListOrdered, Loader2, Book, RefreshCw } from 'lucide-react';
-import { KITAB_CATALOG, resolveKitabFromRawi } from '@/utils/kitabCatalog';
+import {
+  ChevronLeft,
+  ChevronRight,
+  BookOpen,
+  Search,
+  ShieldCheck,
+  ListOrdered,
+  Loader2,
+  Book,
+  RefreshCw,
+  BookOpenCheck,
+  AlertTriangle,
+  Sparkles,
+} from 'lucide-react';
 
 interface KitabRow {
   slug: string;
@@ -12,14 +24,18 @@ interface KitabRow {
   desc: string;
   rank: number;
   isKutubutTisah: boolean;
+  isQuran: boolean;
   count: number;
+  brosurCount: number;
 }
 
 export default function ListKitabPage() {
   const [kitabRows, setKitabRows] = useState<KitabRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterType, setFilterType] = useState<'all' | 'tisah' | 'tambahan' | 'has_data'>('all');
+  const [filterType, setFilterType] = useState<
+    'all' | 'quran' | 'tisah' | 'tambahan' | 'has_data' | 'tidak_dikenal'
+  >('all');
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(15);
 
@@ -27,60 +43,14 @@ export default function ListKitabPage() {
     setCurrentPage(1);
   }, [searchQuery, filterType, itemsPerPage]);
 
-  const fetchStats = async () => {
+  const fetchStats = async (fresh = false) => {
     try {
       setLoading(true);
-      const res = await fetch('/api/hadist/items?sumber_jenis=hadist', { cache: 'no-store' });
+      const res = await fetch(`/api/hadist/kitab${fresh ? '?fresh=1' : ''}`);
       const data = await res.json();
-
-      // Mulai dengan seluruh kitab standar di katalog (Kutubut Tis'ah + Mu'tabarah)
-      const map = new Map<string, KitabRow>();
-      for (const k of KITAB_CATALOG) {
-        map.set(k.id, {
-          slug: k.id,
-          nama: k.nama,
-          title: k.title,
-          desc: k.desc,
-          rank: k.rank,
-          isKutubutTisah: k.isKutubutTisah,
-          count: 0,
-        });
+      if (res.ok && Array.isArray(data.kitabs)) {
+        setKitabRows(data.kitabs);
       }
-
-      // Tambahkan & hitung SEMUA rawi_kitab yang ada di database secara dinamis
-      if (Array.isArray(data.items)) {
-        for (const item of data.items) {
-          const raw = (item.rawi_kitab || '').trim();
-          if (raw.toLowerCase().includes('qur')) continue;
-
-          const resolved = resolveKitabFromRawi(raw);
-          const existing = map.get(resolved.slug);
-          if (existing) {
-            existing.count += 1;
-          } else {
-            map.set(resolved.slug, {
-              ...resolved,
-              count: 1,
-            });
-          }
-        }
-      }
-
-      // Tampilkan:
-      // 1. Semua Kutubut Tis'ah (#1 - #9) selalu tampil di urutan atas
-      // 2. Semua kitab tambahan yang ada di katalog ATAU muncul di database, diurutkan berdasarkan jumlah hadits terbanyak lalu rank
-      const rows = Array.from(map.values()).sort((a, b) => {
-        if (a.isKutubutTisah && b.isKutubutTisah) return a.rank - b.rank;
-        if (a.isKutubutTisah) return -1;
-        if (b.isKutubutTisah) return 1;
-        if (a.slug === 'tidak-dikenal') return 1;
-        if (b.slug === 'tidak-dikenal') return -1;
-        if (b.count !== a.count) return b.count - a.count;
-        if (a.rank !== b.rank) return a.rank - b.rank;
-        return a.nama.localeCompare(b.nama);
-      });
-
-      setKitabRows(rows);
     } catch (e) {
       console.error('Error loading kitab list:', e);
     } finally {
@@ -89,18 +59,32 @@ export default function ListKitabPage() {
   };
 
   useEffect(() => {
-    fetchStats();
+    fetchStats(false);
   }, []);
 
-  const totalHadits = useMemo(() => kitabRows.reduce((s, r) => s + r.count, 0), [kitabRows]);
-  const kitabWithDataCount = useMemo(() => kitabRows.filter(r => r.count > 0).length, [kitabRows]);
+  const totalHadits = useMemo(
+    () => kitabRows.filter((r) => !r.isQuran).reduce((s, r) => s + r.count, 0),
+    [kitabRows]
+  );
+  const quranRow = useMemo(() => kitabRows.find((r) => r.isQuran), [kitabRows]);
+  const unknownRow = useMemo(
+    () => kitabRows.find((r) => r.slug === 'tidak-dikenal'),
+    [kitabRows]
+  );
+  const kitabWithDataCount = useMemo(
+    () => kitabRows.filter((r) => r.count > 0 || r.isQuran).length,
+    [kitabRows]
+  );
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return kitabRows.filter(r => {
+    return kitabRows.filter((r) => {
+      if (filterType === 'quran' && !r.isQuran) return false;
       if (filterType === 'tisah' && !r.isKutubutTisah) return false;
-      if (filterType === 'tambahan' && r.isKutubutTisah) return false;
-      if (filterType === 'has_data' && r.count === 0) return false;
+      if (filterType === 'tambahan' && (r.isKutubutTisah || r.isQuran || r.slug === 'tidak-dikenal'))
+        return false;
+      if (filterType === 'tidak_dikenal' && r.slug !== 'tidak-dikenal') return false;
+      if (filterType === 'has_data' && r.count === 0 && !r.isQuran) return false;
       if (!q) return true;
       return (
         r.nama.toLowerCase().includes(q) ||
@@ -117,11 +101,14 @@ export default function ListKitabPage() {
 
   return (
     <>
-      <style dangerouslySetInnerHTML={{
-        __html: `
+      <style
+        dangerouslySetInnerHTML={{
+          __html: `
         @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
         .font-jakarta { font-family: 'Plus Jakarta Sans', sans-serif; }
-      `}} />
+      `,
+        }}
+      />
 
       <div className="p-4 sm:p-6 space-y-5 font-jakarta text-slate-800 bg-slate-50/70 min-h-full">
         {/* Header + Statistik */}
@@ -130,67 +117,154 @@ export default function ListKitabPage() {
             <div>
               <div className="inline-flex items-center gap-1.5 text-emerald-600 text-xs font-bold mb-1">
                 <BookOpen className="w-3.5 h-3.5" />
-                <span>Daftar Semua Kitab Hadits</span>
+                <span>Master Kitab Rujukan &amp; Al-Qur&apos;an</span>
               </div>
               <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
-                Koleksi Lengkap Kitab Hadits
+                Koleksi Al-Qur&apos;an &amp; Kitab Hadits
               </h1>
               <p className="text-xs text-slate-500 mt-0.5">
-                Menampilkan seluruh Kutubut Tis&apos;ah dan seluruh kitab perawi tambahan yang tersimpan di database.
+                Kategori Al-Qur&apos;an tampil default paling atas dengan teks 114 surah lengkap &amp; catatan brosur, diikuti Kutubut Tis&apos;ah serta Reverse Re-Generate DeepSeek ke brosur asal.
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={fetchStats}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl transition cursor-pointer w-fit"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
+            <div className="flex items-center gap-2">
+              <Link
+                href="/dashboard/hadist/kitab/tidak-dikenal"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-xl transition"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Audit Tidak Dikenal ({loading ? '—' : unknownRow?.count ?? 0})
+              </Link>
+              <button
+                type="button"
+                onClick={() => fetchStats(true)}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl transition cursor-pointer w-fit"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <button
               type="button"
-              onClick={() => setFilterType('all')}
+              onClick={() => setFilterType('quran')}
               className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
-                filterType === 'all' ? 'bg-slate-900 text-white border-slate-900' : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
+                filterType === 'quran'
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-gradient-to-br from-emerald-50 to-teal-50/70 border-emerald-200 hover:border-emerald-300'
               }`}
             >
-              <p className={`text-[11px] font-bold uppercase ${filterType === 'all' ? 'text-slate-300' : 'text-slate-500'}`}>Total Kitab</p>
-              <p className="text-2xl font-black mt-0.5">{loading ? '—' : kitabRows.length}</p>
+              <p
+                className={`text-[11px] font-bold uppercase ${
+                  filterType === 'quran' ? 'text-emerald-100' : 'text-emerald-700'
+                }`}
+              >
+                Al-Qur&apos;an (#1 Default)
+              </p>
+              <p
+                className={`text-2xl font-black mt-0.5 ${
+                  filterType === 'quran' ? 'text-white' : 'text-emerald-900'
+                }`}
+              >
+                {loading ? '—' : quranRow?.count ?? 0}
+              </p>
+              <p
+                className={`text-[10px] mt-0.5 ${
+                  filterType === 'quran' ? 'text-emerald-100' : 'text-emerald-700/80'
+                }`}
+              >
+                114 Surah • {quranRow?.brosurCount ?? 0} brosur merujuk
+              </p>
             </button>
 
             <button
               type="button"
               onClick={() => setFilterType('tisah')}
               className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
-                filterType === 'tisah' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-emerald-50/60 border-emerald-200/70 hover:bg-emerald-100/60'
+                filterType === 'tisah'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50/70 border-slate-200/80 hover:bg-slate-100/70'
               }`}
             >
-              <p className={`text-[11px] font-bold uppercase ${filterType === 'tisah' ? 'text-emerald-100' : 'text-emerald-700'}`}>Kutubut Tis&apos;ah</p>
-              <p className={`text-2xl font-black mt-0.5 ${filterType === 'tisah' ? 'text-white' : 'text-emerald-900'}`}>9</p>
+              <p
+                className={`text-[11px] font-bold uppercase ${
+                  filterType === 'tisah' ? 'text-slate-300' : 'text-slate-500'
+                }`}
+              >
+                Kutubut Tis&apos;ah
+              </p>
+              <p className="text-2xl font-black mt-0.5">9 Kitab</p>
+              <p className={`text-[10px] mt-0.5 ${filterType === 'tisah' ? 'text-slate-300' : 'text-slate-400'}`}>
+                Bukhari s/d Darimi
+              </p>
             </button>
 
             <button
               type="button"
               onClick={() => setFilterType('has_data')}
               className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
-                filterType === 'has_data' ? 'bg-blue-600 text-white border-blue-600' : 'bg-blue-50/60 border-blue-200/70 hover:bg-blue-100/60'
+                filterType === 'has_data'
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'bg-blue-50/60 border-blue-200/70 hover:bg-blue-100/60'
               }`}
             >
-              <p className={`text-[11px] font-bold uppercase ${filterType === 'has_data' ? 'text-blue-100' : 'text-blue-700'}`}>Kitab Terisi</p>
-              <p className={`text-2xl font-black mt-0.5 ${filterType === 'has_data' ? 'text-white' : 'text-blue-900'}`}>
-                {loading ? '—' : kitabWithDataCount}
+              <p
+                className={`text-[11px] font-bold uppercase ${
+                  filterType === 'has_data' ? 'text-blue-100' : 'text-blue-700'
+                }`}
+              >
+                Total Hadits / Kitab Terisi
+              </p>
+              <p
+                className={`text-2xl font-black mt-0.5 ${
+                  filterType === 'has_data' ? 'text-white' : 'text-blue-900'
+                }`}
+              >
+                {loading ? '—' : totalHadits}
+              </p>
+              <p
+                className={`text-[10px] mt-0.5 ${
+                  filterType === 'has_data' ? 'text-blue-100' : 'text-blue-700/80'
+                }`}
+              >
+                {loading ? '—' : kitabWithDataCount} kategori aktif
               </p>
             </button>
 
-            <div className="p-3.5 rounded-xl border bg-amber-50/60 border-amber-200/70">
-              <p className="text-[11px] font-bold uppercase text-amber-700">Total Hadits</p>
-              <p className="text-2xl font-black mt-0.5 text-amber-900">{loading ? '—' : totalHadits}</p>
-            </div>
+            <button
+              type="button"
+              onClick={() => setFilterType('tidak_dikenal')}
+              className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                filterType === 'tidak_dikenal'
+                  ? 'bg-rose-600 text-white border-rose-600'
+                  : 'bg-rose-50/60 border-rose-200/70 hover:bg-rose-100/60'
+              }`}
+            >
+              <p
+                className={`text-[11px] font-bold uppercase ${
+                  filterType === 'tidak_dikenal' ? 'text-rose-100' : 'text-rose-700'
+                }`}
+              >
+                Tidak Dikenal
+              </p>
+              <p
+                className={`text-2xl font-black mt-0.5 ${
+                  filterType === 'tidak_dikenal' ? 'text-white' : 'text-rose-900'
+                }`}
+              >
+                {loading ? '—' : unknownRow?.count ?? 0}
+              </p>
+              <p
+                className={`text-[10px] mt-0.5 ${
+                  filterType === 'tidak_dikenal' ? 'text-rose-100' : 'text-rose-700/80'
+                }`}
+              >
+                Siap Reverse DeepSeek
+              </p>
+            </button>
           </div>
         </div>
 
@@ -201,7 +275,7 @@ export default function ListKitabPage() {
               <div className="relative flex-1 min-w-[200px] max-w-sm">
                 <input
                   type="text"
-                  placeholder="Cari nama kitab atau imam..."
+                  placeholder="Cari Al-Qur'an, nama kitab, atau imam..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:ring-emerald-500"
@@ -214,16 +288,18 @@ export default function ListKitabPage() {
                 onChange={(e) => setFilterType(e.target.value as any)}
                 className="text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-2 font-semibold text-slate-700 focus:outline-none focus:ring-1 focus:ring-emerald-500 cursor-pointer"
               >
-                <option value="all">Semua Kitab ({kitabRows.length})</option>
-                <option value="has_data">Yang Ada Haditsnya ({kitabWithDataCount})</option>
+                <option value="all">Semua ({kitabRows.length})</option>
+                <option value="quran">Al-Qur&apos;an (Default #1)</option>
+                <option value="has_data">Yang Terisi ({kitabWithDataCount})</option>
                 <option value="tisah">Kutubut Tis&apos;ah (9)</option>
-                <option value="tambahan">Kitab Tambahan ({Math.max(0, kitabRows.length - 9)})</option>
+                <option value="tambahan">Kitab Tambahan</option>
+                <option value="tidak_dikenal">Sumber Tidak Dikenal</option>
               </select>
             </div>
 
             <div className="flex items-center gap-2 text-xs text-slate-500 font-semibold">
               <ListOrdered className="w-4 h-4 text-slate-400" />
-              <span>{filteredRows.length} kitab ditampilkan</span>
+              <span>{filteredRows.length} kategori ditampilkan</span>
             </div>
           </div>
 
@@ -231,11 +307,11 @@ export default function ListKitabPage() {
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                  <th className="py-3.5 px-5 w-20 text-center">No</th>
-                  <th className="py-3.5 px-5 w-64">Nama Kitab &amp; Imam</th>
+                  <th className="py-3.5 px-5 w-20 text-center">Urutan</th>
+                  <th className="py-3.5 px-5 w-72">Sumber / Nama Kitab</th>
                   <th className="py-3.5 px-5">Kategori &amp; Deskripsi</th>
-                  <th className="py-3.5 px-5 w-32 text-center">Tersimpan</th>
-                  <th className="py-3.5 px-5 w-28 text-right">Aksi</th>
+                  <th className="py-3.5 px-5 w-40 text-center">Tersimpan</th>
+                  <th className="py-3.5 px-5 w-44 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-slate-600">
@@ -243,7 +319,7 @@ export default function ListKitabPage() {
                   <tr>
                     <td colSpan={5} className="py-14 text-center text-slate-400 font-medium">
                       <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-600" />
-                      Memuat seluruh koleksi kitab...
+                      Memuat ringkasan Al-Qur&apos;an &amp; Kitab...
                     </td>
                   </tr>
                 ) : paginatedRows.length === 0 ? (
@@ -253,63 +329,130 @@ export default function ListKitabPage() {
                     </td>
                   </tr>
                 ) : (
-                  paginatedRows.map((kitab, index) => (
-                    <tr key={kitab.slug} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3.5 px-5 align-middle text-center">
-                        <div className={`inline-flex items-center justify-center w-9 h-9 rounded-xl border font-bold text-xs ${
-                          kitab.isKutubutTisah
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                            : 'bg-slate-100 border-slate-200 text-slate-600'
-                        }`}>
-                          #{startIndex + index + 1}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-5 align-middle">
-                        <div className="flex items-center gap-3">
-                          <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                            kitab.isKutubutTisah ? 'bg-emerald-50 text-emerald-600' : 'bg-slate-100 text-slate-500'
-                          }`}>
-                            {kitab.isKutubutTisah ? <ShieldCheck className="w-4 h-4" /> : <Book className="w-4 h-4" />}
+                  paginatedRows.map((kitab, index) => {
+                    const isUnknown = kitab.slug === 'tidak-dikenal';
+                    const isQuran = kitab.isQuran;
+                    return (
+                      <tr
+                        key={kitab.slug}
+                        className={`transition-colors ${
+                          isQuran
+                            ? 'bg-emerald-50/45 hover:bg-emerald-50/80'
+                            : isUnknown
+                              ? 'bg-rose-50/25 hover:bg-rose-50/50'
+                              : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="py-3.5 px-5 align-middle text-center">
+                          <div
+                            className={`inline-flex items-center justify-center w-9 h-9 rounded-xl border font-bold text-xs ${
+                              isQuran
+                                ? 'bg-emerald-600 border-emerald-700 text-white shadow-xs'
+                                : kitab.isKutubutTisah
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                  : isUnknown
+                                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                    : 'bg-slate-100 border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {isQuran ? '★' : `#${startIndex + index + 1}`}
                           </div>
-                          <div>
-                            <div className="font-bold text-slate-900 text-sm">
-                              {kitab.slug === 'tidak-dikenal' ? kitab.nama : `HR. ${kitab.nama}`}
+                        </td>
+                        <td className="py-3.5 px-5 align-middle">
+                          <div className="flex items-center gap-3">
+                            <div
+                              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                                isQuran
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : kitab.isKutubutTisah
+                                    ? 'bg-emerald-50 text-emerald-600'
+                                    : isUnknown
+                                      ? 'bg-rose-100 text-rose-600'
+                                      : 'bg-slate-100 text-slate-500'
+                              }`}
+                            >
+                              {isQuran ? (
+                                <BookOpenCheck className="w-4 h-4" />
+                              ) : isUnknown ? (
+                                <AlertTriangle className="w-4 h-4" />
+                              ) : kitab.isKutubutTisah ? (
+                                <ShieldCheck className="w-4 h-4" />
+                              ) : (
+                                <Book className="w-4 h-4" />
+                              )}
                             </div>
-                            <span className="text-[11px] text-slate-500">{kitab.title}</span>
+                            <div>
+                              <div className="font-bold text-slate-900 text-sm">
+                                {isQuran
+                                  ? "Al-Qur'anul Karim"
+                                  : isUnknown
+                                    ? kitab.nama
+                                    : `HR. ${kitab.nama}`}
+                              </div>
+                              <span className="text-[11px] text-slate-500">{kitab.title}</span>
+                            </div>
                           </div>
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-5 align-middle">
-                        <div className="flex flex-col gap-1 items-start">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                            kitab.isKutubutTisah
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-slate-100 text-slate-600 border-slate-200'
-                          }`}>
-                            {kitab.isKutubutTisah ? "Kutubut Tis'ah" : 'Kitab Tambahan'}
-                          </span>
-                          <p className="text-slate-600">{kitab.desc}</p>
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-5 align-middle text-center">
-                        <span className={`inline-flex items-center justify-center px-2.5 py-1 rounded-full text-xs font-extrabold border ${
-                          kitab.count > 0
-                            ? 'bg-blue-50 text-blue-700 border-blue-200'
-                            : 'bg-slate-50 text-slate-400 border-slate-200'
-                        }`}>
-                          {kitab.count} hadits
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-5 text-right align-middle">
-                        <Link
-                          href={`/dashboard/hadist/kitab/${encodeURIComponent(kitab.slug)}`}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 text-slate-700 font-bold rounded-lg hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200 transition shadow-2xs"
-                        >
-                          Lihat <ChevronRight className="w-3.5 h-3.5" />
-                        </Link>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td className="py-3.5 px-5 align-middle">
+                          <div className="flex flex-col gap-1 items-start">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                isQuran
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  : kitab.isKutubutTisah
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : isUnknown
+                                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {isQuran
+                                ? 'Kategori Utama (114 Surah + Note Brosur)'
+                                : kitab.isKutubutTisah
+                                  ? "Kutubut Tis'ah"
+                                  : isUnknown
+                                    ? 'Perlu Audit / Reverse DeepSeek'
+                                    : 'Kitab Tambahan'}
+                            </span>
+                            <p className="text-slate-600">{kitab.desc}</p>
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-5 align-middle text-center">
+                          <div className="flex flex-col items-center gap-1">
+                            <span
+                              className={`inline-flex items-center justify-center px-2.5 py-1 rounded-full text-xs font-extrabold border ${
+                                isQuran
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : kitab.count > 0
+                                    ? 'bg-blue-50 text-blue-700 border-blue-200'
+                                    : 'bg-slate-50 text-slate-400 border-slate-200'
+                              }`}
+                            >
+                              {isQuran ? `${kitab.count} rujukan ayat` : `${kitab.count} hadits`}
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {kitab.brosurCount} brosur terkait
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-5 text-right align-middle">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Link
+                              href={`/dashboard/hadist/kitab/${encodeURIComponent(kitab.slug)}`}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 font-bold rounded-lg transition shadow-2xs border ${
+                                isQuran
+                                  ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-200'
+                              }`}
+                            >
+                              {isQuran ? 'Buka Mushaf & Brosur' : 'Detail & Reverse'}
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </Link>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -321,9 +464,10 @@ export default function ListKitabPage() {
               <span>
                 Menampilkan{' '}
                 <strong className="text-slate-700">
-                  {filteredRows.length === 0 ? 0 : startIndex + 1}–{Math.min(startIndex + itemsPerPage, filteredRows.length)}
+                  {filteredRows.length === 0 ? 0 : startIndex + 1}–
+                  {Math.min(startIndex + itemsPerPage, filteredRows.length)}
                 </strong>{' '}
-                dari <strong className="text-slate-700">{filteredRows.length}</strong> kitab
+                dari <strong className="text-slate-700">{filteredRows.length}</strong> kategori
               </span>
               <select
                 value={itemsPerPage}
@@ -340,7 +484,7 @@ export default function ListKitabPage() {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                 disabled={safePage === 1}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition flex items-center gap-1 font-semibold cursor-pointer"
               >
@@ -351,7 +495,7 @@ export default function ListKitabPage() {
               </span>
               <button
                 type="button"
-                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 disabled={safePage >= totalPages}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition flex items-center gap-1 font-semibold cursor-pointer"
               >

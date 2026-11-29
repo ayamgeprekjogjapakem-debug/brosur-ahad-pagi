@@ -61,10 +61,10 @@ export default function MasterPerawiPage() {
     fetchRawiList();
   }, []);
 
-  const fetchRawiList = async () => {
+  const fetchRawiList = async (fresh = false) => {
     try {
       setLoading(true);
-      const res = await fetch('/api/hadist/rawi', { cache: 'no-store' });
+      const res = await fetch(`/api/hadist/rawi${fresh ? '?fresh=1' : ''}`);
       const data = await res.json();
       if (res.ok && data.rawi) {
         setRawiList(data.rawi.filter((rw: any) => rw.kategori_rawi !== 'mukharij'));
@@ -195,7 +195,7 @@ export default function MasterPerawiPage() {
     setLoadingRelated(true);
     try {
       const cleanName = rw.nama_rawi.replace(/\s+(ra\.?|r\.a\.?)$/i, '').trim();
-      const res = await fetch(`/api/hadist/items?rawi_kitab=${encodeURIComponent(cleanName)}`, { cache: 'no-store' });
+      const res = await fetch(`/api/hadist/items?rawi_kitab=${encodeURIComponent(cleanName)}&limit=25&offset=0`);
       const data = await res.json();
       if (res.ok && Array.isArray(data.items)) {
         setRelatedHadists(data.items);
@@ -527,7 +527,7 @@ export default function MasterPerawiPage() {
 
             <button
               type="button"
-              onClick={fetchRawiList}
+              onClick={() => fetchRawiList(true)}
               disabled={loading}
               className="text-xs font-semibold text-slate-500 hover:text-slate-800 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 transition cursor-pointer"
             >
