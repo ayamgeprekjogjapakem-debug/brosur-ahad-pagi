@@ -54,6 +54,11 @@ export async function GET() {
       getLatestTimestamp(supabase, 'master_rawi'),
     ]);
 
+    if (brosurCountRes.error || hadistCountRes.error) {
+      const dbError = brosurCountRes.error?.message || hadistCountRes.error?.message || 'Database error';
+      return NextResponse.json({ error: dbError }, { status: 500 });
+    }
+
     const brosurTotal = brosurCountRes.count ?? 0;
     const hadistTotal = hadistCountRes.count ?? 0;
     const quranAvgBytes = 46080;

@@ -129,7 +129,7 @@ export async function GET(request: NextRequest) {
           )
           .order('id', { ascending: true });
 
-        if (!since && afterId) {
+        if (afterId) {
           q = q.gt('id', afterId).limit(limit);
         } else {
           q = q.range(offset, offset + limit - 1);
