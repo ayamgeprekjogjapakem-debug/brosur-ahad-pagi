@@ -2,8 +2,16 @@
 
 import React, { useEffect, useState } from 'react';
 import { createClient } from '@/utils/supabase/client';
-import { Loader2, Plus, Edit2, Trash2, Search, Database, FolderArchive, FileText, CheckSquare, Settings, Download } from 'lucide-react';
+import { Loader2, Plus, Edit2, Trash2, Search, Database, FolderArchive, FileText, CheckSquare, Settings, Download, ArrowUpDown } from 'lucide-react';
 import Link from 'next/link';
+import {
+  FOLDER_SORT_SETTINGS_KEY,
+  FolderSortMode,
+  FolderSortPreferencesMap,
+  normalizeFolderSortMode,
+  parseFolderSortPreferences,
+  resolveFolderSortMode,
+} from '@/utils/folderSortHelper';
 
 export default function DataBrosurPage() {
   const [activeTab, setActiveTab] = useState<'brosur' | 'folder' | 'vektor'>('brosur');
@@ -38,6 +46,8 @@ export default function DataBrosurPage() {
   const [syncStatus, setSyncStatus] = useState({ total: 0, synced: 0, unsynced: 0 });
   const [generateProgress, setGenerateProgress] = useState(0);
   const [generateLabel, setGenerateLabel] = useState('');
+  const [folderSortPrefs, setFolderSortPrefs] = useState<FolderSortPreferencesMap>({});
+  const [savingSortFolderId, setSavingSortFolderId] = useState<string | null>(null);
 
   useEffect(() => {
     // Sinkronisasi Tab dengan URL
@@ -130,13 +140,50 @@ export default function DataBrosurPage() {
 
   const fetchFolders = async () => {
     try {
-      const res = await fetch('/api/folders-stats');
+      const [res, sortSettingRes] = await Promise.all([
+        fetch('/api/folders-stats'),
+        supabase
+          .from('system_settings')
+          .select('value')
+          .eq('key', FOLDER_SORT_SETTINGS_KEY)
+          .maybeSingle(),
+      ]);
       const data = await res.json();
       if (data.folders) {
         setFolders(data.folders);
       }
+      if (sortSettingRes?.data?.value) {
+        setFolderSortPrefs(parseFolderSortPreferences(sortSettingRes.data.value));
+      }
     } catch (err) {
       console.error('Failed to fetch folders with stats', err);
+    }
+  };
+
+  const handleSaveFolderSortMode = async (folder: any, mode: FolderSortMode) => {
+    const normalized = normalizeFolderSortMode(mode);
+    const updated: FolderSortPreferencesMap = { ...folderSortPrefs };
+    if (folder.id) delete updated[String(folder.id)];
+    if (folder.slug) {
+      delete updated[String(folder.slug)];
+      delete updated[String(folder.slug).toLowerCase()];
+    }
+    if (normalized !== 'default') {
+      if (folder.id) updated[String(folder.id)] = normalized;
+      if (folder.slug) updated[String(folder.slug).toLowerCase()] = normalized;
+    }
+
+    setFolderSortPrefs(updated);
+    setSavingSortFolderId(String(folder.id));
+    try {
+      await supabase.from('system_settings').upsert({
+        key: FOLDER_SORT_SETTINGS_KEY,
+        value: JSON.stringify(updated),
+      });
+    } catch (err: any) {
+      alert(`Gagal menyimpan urutan koleksi: ${err.message}`);
+    } finally {
+      setSavingSortFolderId(null);
     }
   };
 
@@ -1026,6 +1073,29 @@ export default function DataBrosurPage() {
                   <p className="text-xs text-slate-600 line-clamp-2 flex-1 mb-3.5 leading-relaxed">
                     {folder.description || <span className="italic text-slate-400">Tidak ada deskripsi</span>}
                   </p>
+
+                  {/* Pengaturan Urutan Publik (Web & Flutter) */}
+                  <div className="mb-3.5 px-3 py-2 rounded-xl bg-white border border-slate-200/80 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 shrink-0">
+                      <ArrowUpDown size={12} className="text-emerald-600" />
+                      <span>Urutan Publik:</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {savingSortFolderId === folder.id && (
+                        <Loader2 size={12} className="animate-spin text-emerald-600 shrink-0" />
+                      )}
+                      <select
+                        value={resolveFolderSortMode(folderSortPrefs, folder)}
+                        disabled={savingSortFolderId === folder.id}
+                        onChange={(e) => handleSaveFolderSortMode(folder, e.target.value as FolderSortMode)}
+                        className="text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 cursor-pointer"
+                      >
+                        <option value="default">Default (Tahun Terbaru)</option>
+                        <option value="title_asc">By Judul: A → Z (Asc)</option>
+                        <option value="title_desc">By Judul: Z → A (Desc)</option>
+                      </select>
+                    </div>
+                  </div>
                   
                   {folder.stats && (
                     <div className="mb-4 space-y-1">

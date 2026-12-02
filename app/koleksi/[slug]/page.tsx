@@ -3,6 +3,12 @@ import { createClient } from '@/utils/supabase/server';
 import { FolderArchive, ArrowLeft, BookOpen, ScrollText, Calendar, Search, EyeOff } from 'lucide-react';
 import Link from 'next/link';
 import KoleksiDetailClient from './KoleksiDetailClient';
+import {
+  FOLDER_SORT_SETTINGS_KEY,
+  parseFolderSortPreferences,
+  resolveFolderSortMode,
+  sortBrosursByFolderMode,
+} from '@/utils/folderSortHelper';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,21 +76,26 @@ export default async function KoleksiSlugPage({
     );
   }
 
-  // Periksa apakah koleksi ini sedang dinonaktifkan oleh admin
-  const { data: settingData } = await supabase
+  // Periksa status disabled & preferensi urutan koleksi dari admin
+  const { data: settingsRows } = await supabase
     .from('system_settings')
-    .select('value')
-    .eq('key', 'disabled_folders')
-    .maybeSingle();
+    .select('key, value')
+    .in('key', ['disabled_folders', FOLDER_SORT_SETTINGS_KEY]);
 
   let isDisabled = false;
-  if (settingData?.value) {
-    try {
-      const disabledList = JSON.parse(settingData.value);
-      if (Array.isArray(disabledList)) {
-        isDisabled = disabledList.includes(slug) || disabledList.includes(folder.id);
-      }
-    } catch (e) {}
+  let sortMode = resolveFolderSortMode({}, folder);
+  for (const row of settingsRows || []) {
+    if (row.key === 'disabled_folders' && row.value) {
+      try {
+        const disabledList = JSON.parse(row.value);
+        if (Array.isArray(disabledList)) {
+          isDisabled = disabledList.includes(slug) || disabledList.includes(folder.id);
+        }
+      } catch {}
+    } else if (row.key === FOLDER_SORT_SETTINGS_KEY && row.value) {
+      const prefs = parseFolderSortPreferences(row.value);
+      sortMode = resolveFolderSortMode(prefs, folder);
+    }
   }
 
   if (isDisabled) {
@@ -119,7 +130,7 @@ export default async function KoleksiSlugPage({
     );
   }
 
-  // Ambil daftar brosur dalam koleksi ini
+  // Ambil daftar brosur dalam koleksi ini lalu urutkan sesuai pengaturan admin (default / title_asc / title_desc)
   const { data: brosurList } = await supabase
     .from('brosur')
     .select('id, judul, slug, tahun, created_at')
@@ -127,10 +138,13 @@ export default async function KoleksiSlugPage({
     .order('tahun', { ascending: false })
     .order('judul', { ascending: true });
 
+  const sortedBrosurList = sortBrosursByFolderMode(brosurList || [], sortMode);
+
   return (
     <KoleksiDetailClient 
       folder={folder} 
-      initialBrosurList={brosurList || []} 
+      initialBrosurList={sortedBrosurList}
+      initialSortMode={sortMode}
     />
   );
 }

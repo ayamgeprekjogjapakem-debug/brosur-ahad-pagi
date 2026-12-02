@@ -4,10 +4,15 @@ import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { 
   FolderArchive, Search, BookOpen, ScrollText, Calendar, 
-  ArrowLeft, Menu, ChevronRight, Layers, Sparkles 
+  ArrowLeft, Menu, ChevronRight, Layers, Sparkles, ArrowUpDown 
 } from 'lucide-react';
 import MainSidebar from '@/app/components/MainSidebar';
 import HeaderUserDropdown from '@/app/components/HeaderUserDropdown';
+import {
+  FolderSortMode,
+  getFolderSortLabel,
+  sortBrosursByFolderMode,
+} from '@/utils/folderSortHelper';
 
 interface KoleksiDetailClientProps {
   folder: {
@@ -23,14 +28,17 @@ interface KoleksiDetailClientProps {
     tahun: number;
     created_at?: string;
   }[];
+  initialSortMode?: FolderSortMode;
 }
 
 export default function KoleksiDetailClient({
   folder,
-  initialBrosurList = []
+  initialBrosurList = [],
+  initialSortMode = 'default',
 }: KoleksiDetailClientProps) {
   const [search, setSearch] = useState('');
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
+  const [sortMode, setSortMode] = useState<FolderSortMode>(initialSortMode);
 
   // Hitung kategori tahun yang tersedia dalam koleksi ini beserta hitungan edisinya
   const { availableYears, yearCounts } = useMemo(() => {
@@ -51,14 +59,17 @@ export default function KoleksiDetailClient({
 
   const hasMultipleYears = availableYears.length > 1;
 
-  // Mode tampilan: jika ada lebih dari 1 tahun, default adalah 'kategori' (muncul kategori dulu)
+  // Mode tampilan: jika admin mengatur urutan berdasarkan judul (A-Z / Z-A) atau hanya 1 tahun, langsung tampilkan daftar terurutnya
   const [viewMode, setViewMode] = useState<'kategori' | 'semua'>(() => {
+    if (initialSortMode === 'title_asc' || initialSortMode === 'title_desc') {
+      return 'semua';
+    }
     return hasMultipleYears ? 'kategori' : 'semua';
   });
 
-  // Filter brosur berdasarkan pencarian dan tahun terpilih
+  // Filter & urutkan brosur sesuai pencarian, tahun terpilih, dan pengaturan urutan
   const filteredBrosurList = useMemo(() => {
-    return initialBrosurList.filter((b) => {
+    const filtered = initialBrosurList.filter((b) => {
       // Jika ada kata kunci pencarian, filter berdasarkan judul atau tahun
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -75,7 +86,8 @@ export default function KoleksiDetailClient({
 
       return true;
     });
-  }, [initialBrosurList, search, viewMode, selectedYear]);
+    return sortBrosursByFolderMode(filtered, sortMode);
+  }, [initialBrosurList, search, viewMode, selectedYear, sortMode]);
 
   // Filter kategori tahun berdasarkan search jika user mencari tahun di tampilan kategori
   const filteredYears = useMemo(() => {
@@ -337,6 +349,30 @@ export default function KoleksiDetailClient({
                   <span className="text-xs text-slate-400 font-medium">
                     {filteredBrosurList.length} Edisi Brosur
                   </span>
+                </div>
+
+                {/* Bar Kontrol Urutan Tampilan (mengikuti default Admin) */}
+                <div className="flex items-center justify-between flex-wrap gap-2 bg-slate-50/90 border border-slate-200/70 rounded-xl px-3 py-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 font-medium">
+                    <ArrowUpDown size={13} className="text-emerald-600" />
+                    <span>Urutan: <strong className="text-slate-800">{getFolderSortLabel(sortMode)}</strong></span>
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {(['default', 'title_asc', 'title_desc'] as FolderSortMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setSortMode(mode)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                          sortMode === mode
+                            ? 'bg-emerald-700 text-white shadow-2xs'
+                            : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200/80'
+                        }`}
+                      >
+                        {mode === 'default' ? 'Tahun' : mode === 'title_asc' ? 'Judul A → Z' : 'Judul Z → A'}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {filteredBrosurList.length === 0 ? (

@@ -4,6 +4,14 @@ import React, { useState, useEffect } from 'react';
 import { Key, X, Loader2, CheckCircle2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { formatAccessCode, formatAccessCodeInput, isValidAccessCodeFormat } from '@/utils/accessCodeHelper';
+import {
+  ACCESS_CODE_POPUP_SETTINGS_KEY,
+  AccessCodePopupConfig,
+  DEFAULT_ACCESS_CODE_POPUP_CONFIG,
+  parseAccessCodePopupConfig,
+} from '@/utils/accessCodePopupConfig';
+
+const POPUP_CACHE_KEY = 'mta_access_code_popup_config';
 
 interface AccessCodeModalProps {
   isOpen: boolean;
@@ -18,6 +26,18 @@ export default function AccessCodeModal({ isOpen, onClose, onSuccess, unclosable
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  const [popupConfig, setPopupConfig] = useState<AccessCodePopupConfig>(() => ({
+    ...DEFAULT_ACCESS_CODE_POPUP_CONFIG,
+  }));
+
+  useEffect(() => {
+    try {
+      const cached = localStorage.getItem(POPUP_CACHE_KEY);
+      if (cached) {
+        setPopupConfig(parseAccessCodePopupConfig(cached));
+      }
+    } catch {}
+  }, []);
 
   // Jika sudah pernah sukses dan tersimpan
   useEffect(() => {
@@ -25,6 +45,20 @@ export default function AccessCodeModal({ isOpen, onClose, onSuccess, unclosable
       setCode('');
       setError('');
       setSuccess(false);
+      fetch(`/api/settings?key=${encodeURIComponent(ACCESS_CODE_POPUP_SETTINGS_KEY)}`, {
+        cache: 'no-store',
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data && data.value) {
+            const parsed = parseAccessCodePopupConfig(data.value);
+            setPopupConfig(parsed);
+            try {
+              localStorage.setItem(POPUP_CACHE_KEY, JSON.stringify(parsed));
+            } catch {}
+          }
+        })
+        .catch(() => {});
     }
   }, [isOpen]);
 
@@ -124,14 +158,14 @@ export default function AccessCodeModal({ isOpen, onClose, onSuccess, unclosable
                     ? 'Masa Aktif Kedaluwarsa' 
                     : reason === 'deleted' 
                       ? 'Kode Akses Tidak Berlaku' 
-                      : 'Masukkan Kode Akses'}
+                      : popupConfig.title}
                 </h2>
                 <p className="text-zinc-500 text-sm mb-6 leading-relaxed">
                   {reason === 'expired' 
                     ? 'Masa aktif kode akses Anda sebelumnya telah kedaluwarsa. Silakan masukkan kode akses kembali untuk melanjutkan.'
                     : reason === 'deleted'
                       ? 'Kode akses Anda telah dinonaktifkan atau dihapus dari database server. Silakan masukkan kode akses yang valid untuk melanjutkan.'
-                      : 'Masukkan kode akses resmi untuk melanjutkan ke seluruh layanan dan materi Pustaka MTA.'}
+                      : popupConfig.description}
                 </p>
 
                 {success ? (
@@ -149,7 +183,7 @@ export default function AccessCodeModal({ isOpen, onClose, onSuccess, unclosable
                         type="text"
                         value={code}
                         onChange={(e) => setCode(formatAccessCodeInput(e.target.value, code))}
-                        placeholder="Masukkan Kode (cth: MTA-543234)"
+                        placeholder={popupConfig.inputPlaceholder}
                         maxLength={13}
                         className="w-full px-4 py-3.5 bg-zinc-50/50 border border-zinc-200 rounded-xl font-mono text-center text-lg font-bold tracking-wider text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:bg-white transition-all uppercase"
                       />
@@ -167,7 +201,7 @@ export default function AccessCodeModal({ isOpen, onClose, onSuccess, unclosable
                       disabled={loading || !code.trim()}
                       className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:bg-zinc-100 disabled:text-zinc-400 text-white font-semibold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 shadow-sm"
                     >
-                      {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Verifikasi Kode'}
+                      {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : popupConfig.buttonLabel}
                     </button>
                   </form>
                 )}
