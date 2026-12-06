@@ -3,10 +3,40 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@/utils/supabase/client';
 import { computeContentHash } from '@/utils/contentHash';
+import { sendHadistSyncPushNotification } from '@/utils/hadistPushNotif';
 import {
   Sparkles, BookOpen, Search, Loader2, Save, X, Eye, ChevronLeft, ChevronRight, Edit3, Check,
-  CheckCircle, Cpu, Database, RefreshCw, AlertCircle, Clock, Square, Table2, FileText
+  CheckCircle, Cpu, Database, RefreshCw, AlertCircle, Clock, Square, Table2, FileText, Bell
 } from 'lucide-react';
+
+const formatDurationLabel = (ms: number, approx = false): string => {
+  const safeMs = Math.max(0, ms);
+  const prefix = approx ? '~' : '';
+  if (safeMs > 0 && safeMs < 1000) return `${prefix}< 1 detik`;
+  const totalSec = Math.round(safeMs / 1000);
+  if (totalSec < 60) {
+    if (!approx && safeMs < 10000) {
+      return `${(safeMs / 1000).toFixed(1)} detik`;
+    }
+    return `${prefix}${totalSec} detik`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return secs > 0 ? `${prefix}${mins} menit ${secs} detik` : `${prefix}${mins} menit`;
+};
+
+const estimateGenerateDurationMs = (
+  count: number,
+  engine: 'deepseek' | 'regex'
+): number => {
+  if (count <= 0) return 0;
+  if (engine === 'regex') {
+    return Math.max(300, count * 25);
+  }
+  // Dengan fast non-reasoning model + 6 worker paralel (~1.8 detik per gelombang 6 brosur)
+  const waves = Math.ceil(count / 6);
+  return Math.max(1500, waves * 1800);
+};
 
 export default function GenerateSQLPage() {
   const [brosurs, setBrosurs] = useState<any[]>([]);
@@ -14,6 +44,7 @@ export default function GenerateSQLPage() {
   const [brosurSearch, setBrosurSearch] = useState('');
   const [filterTahunMulai, setFilterTahunMulai] = useState('');
   const [filterTahunAkhir, setFilterTahunAkhir] = useState('');
+  const [yearFilterMode, setYearFilterMode] = useState<'single' | 'range'>('single');
   const [availableYears, setAvailableYears] = useState<number[]>([]);
 
   // Active Tab: 'brosur' (Tabel Brosur) | 'hasil' (Tabel Hasil Ekstraksi)
@@ -41,10 +72,27 @@ export default function GenerateSQLPage() {
   // Opsi Generator: DeepSeek AI vs Regex Lokal
   const [generatorEngine, setGeneratorEngine] = useState<'deepseek' | 'regex'>('deepseek');
   const [autoSaveToDb, setAutoSaveToDb] = useState<boolean>(true);
+  const [notifyFlutterUsers, setNotifyFlutterUsers] = useState<boolean>(true);
+  const [pushNotifBanner, setPushNotifBanner] = useState<{
+    status: 'sent' | 'simulated' | 'failed';
+    message: string;
+  } | null>(null);
   const [targetStatus, setTargetStatus] = useState<'terverifikasi' | 'mentah'>('terverifikasi');
   const [processPhase, setProcessPhase] = useState<'idle' | 'analyzing' | 'saving'>('idle');
   const [currentProcessLabel, setCurrentProcessLabel] = useState<string>('');
   const [filterExtractStatus, setFilterExtractStatus] = useState<'all' | 'belum' | 'berubah' | 'sudah'>('all');
+
+  // Tracking Perkiraan vs Realisasi Waktu Generate
+  const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+  const [runElapsedMs, setRunElapsedMs] = useState<number>(0);
+  const [runEstimatedMs, setRunEstimatedMs] = useState<number>(0);
+  const [lastRunSummary, setLastRunSummary] = useState<{
+    totalBrosur: number;
+    estimatedMs: number;
+    actualMs: number;
+    engine: 'deepseek' | 'regex';
+    stopped?: boolean;
+  } | null>(null);
 
   // States for external Hadith Search (API Gading)
   const [searchKitab, setSearchKitab] = useState('bukhari');
@@ -59,7 +107,16 @@ export default function GenerateSQLPage() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [brosurSearch, filterExtractStatus, itemsPerPage]);
+  }, [brosurSearch, filterExtractStatus, itemsPerPage, filterTahunMulai, filterTahunAkhir, yearFilterMode]);
+
+  useEffect(() => {
+    if (!generating || !runStartedAt) return;
+    setRunElapsedMs(Date.now() - runStartedAt);
+    const timer = setInterval(() => {
+      setRunElapsedMs(Date.now() - runStartedAt);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [generating, runStartedAt]);
 
   const fetchBrosurs = async () => {
     const seq = ++fetchSeqRef.current;
@@ -160,7 +217,23 @@ export default function GenerateSQLPage() {
       const years = Array.from(yearSet).sort((a, b) => b - a);
       setAvailableYears(years);
 
-      if (years.length > 0 && !filterTahunMulai && !filterTahunAkhir) {
+      const sp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const urlMode = sp?.get('mode');
+      const urlTahun = sp?.get('tahun');
+      const urlDari = sp?.get('dari');
+      const urlSampai = sp?.get('sampai');
+
+      if (urlMode === 'range' || urlDari !== null || urlSampai !== null) {
+        setYearFilterMode('range');
+        setFilterTahunMulai(urlDari && urlDari !== 'all' ? urlDari : '');
+        setFilterTahunAkhir(urlSampai && urlSampai !== 'all' ? urlSampai : '');
+      } else if (urlTahun !== null && urlTahun !== undefined) {
+        setYearFilterMode('single');
+        const t = urlTahun === 'all' ? '' : urlTahun;
+        setFilterTahunMulai(t);
+        setFilterTahunAkhir(t);
+      } else if (years.length > 0 && !filterTahunMulai && !filterTahunAkhir) {
+        setYearFilterMode('single');
         setFilterTahunMulai(years[0].toString());
         setFilterTahunAkhir(years[0].toString());
       }
@@ -172,6 +245,25 @@ export default function GenerateSQLPage() {
   useEffect(() => {
     fetchAvailableYears();
   }, []);
+
+  useEffect(() => {
+    if (!yearsLoaded || typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('mode');
+    url.searchParams.delete('tahun');
+    url.searchParams.delete('dari');
+    url.searchParams.delete('sampai');
+
+    if (yearFilterMode === 'range') {
+      url.searchParams.set('mode', 'range');
+      url.searchParams.set('dari', filterTahunMulai || 'all');
+      url.searchParams.set('sampai', filterTahunAkhir || 'all');
+    } else {
+      url.searchParams.set('tahun', filterTahunMulai || 'all');
+    }
+
+    window.history.replaceState({}, '', url.pathname + url.search);
+  }, [yearsLoaded, yearFilterMode, filterTahunMulai, filterTahunAkhir]);
 
   useEffect(() => {
     if (!yearsLoaded) return;
@@ -269,6 +361,21 @@ export default function GenerateSQLPage() {
     );
   };
 
+  const sendHadistUpdatePushNotification = async (
+    brosurCount: number,
+    dalilCount: number,
+    sampleTitle?: string
+  ) => {
+    if (!notifyFlutterUsers || dalilCount <= 0) return;
+    const result = await sendHadistSyncPushNotification({
+      kind: 'extract',
+      itemCount: dalilCount,
+      brosurCount,
+      sampleTitle,
+    });
+    setPushNotifBanner(result);
+  };
+
   const handleAutoGenerateFromBrosur = async (brosur: any, forceRegenerate = false) => {
     setSelectedBrosurForGen(brosur);
     setActiveTab('hasil');
@@ -302,6 +409,12 @@ export default function GenerateSQLPage() {
     }
 
     if (generatorEngine === 'deepseek') {
+      const estMs = estimateGenerateDurationMs(1, 'deepseek');
+      const started = Date.now();
+      setRunStartedAt(started);
+      setRunElapsedMs(0);
+      setRunEstimatedMs(estMs);
+      setLastRunSummary(null);
       try {
         setProcessPhase('analyzing');
         setCurrentProcessLabel(`DeepSeek AI sedang membaca & mengekstrak dalil dari "${brosur.judul}"...`);
@@ -333,27 +446,48 @@ export default function GenerateSQLPage() {
             await new Promise(r => setTimeout(r, 300));
             fetchBrosurs();
             setIsViewingDatabase(true);
+            await sendHadistUpdatePushNotification(1, data.savedCount || items.length, brosur.judul);
           }
           setDraftHadists(items);
           setMassProgress({ current: 1, total: 1 });
+          setLastRunSummary({
+            totalBrosur: 1,
+            estimatedMs: estMs,
+            actualMs: Date.now() - started,
+            engine: 'deepseek',
+          });
         }
       } catch (e: any) {
         alert('Error memanggil DeepSeek API: ' + (e.message || e));
       } finally {
         setGenerating(false);
+        setRunStartedAt(null);
         setProcessPhase('idle');
         setCurrentProcessLabel('');
       }
       return;
     }
 
+    const estMs = estimateGenerateDurationMs(1, 'regex');
+    const started = Date.now();
+    setRunStartedAt(started);
+    setRunElapsedMs(0);
+    setRunEstimatedMs(estMs);
+    setLastRunSummary(null);
     setProcessPhase('analyzing');
     setCurrentProcessLabel(`Mengekstrak pola teks Arab & Terjemahan dari "${brosur.judul}"...`);
     setTimeout(() => {
       const extracted = extractHadistFromText(brosur.teks_bersih || '', brosur.id);
       setDraftHadists(extracted);
       setMassProgress({ current: 1, total: 1 });
+      setLastRunSummary({
+        totalBrosur: 1,
+        estimatedMs: estMs,
+        actualMs: Date.now() - started,
+        engine: 'regex',
+      });
       setGenerating(false);
+      setRunStartedAt(null);
       setProcessPhase('idle');
       setCurrentProcessLabel('');
     }, 300);
@@ -371,13 +505,20 @@ export default function GenerateSQLPage() {
     }
 
     const modeLabel = generatorEngine === 'deepseek' ? 'DeepSeek AI' : 'Regex Lokal';
+    const preEstimateMs = estimateGenerateDurationMs(toProcess.length, generatorEngine);
+    const estText = formatDurationLabel(preEstimateMs, true);
     const confirmMsg = hasManualSelection
-      ? `Anda memilih ${toProcess.length} brosur untuk diekstrak/disempurnakan ulang menggunakan ${modeLabel}.\n\nLanjutkan?`
-      : `Ditemukan ${toProcess.length} brosur yang belum terekstrak / isinya berubah.\n\nLanjutkan ekstraksi menggunakan ${modeLabel}?`;
+      ? `Anda memilih ${toProcess.length} brosur untuk diekstrak/disempurnakan ulang menggunakan ${modeLabel}.\nPerkiraan waktu: ${estText}\n\nLanjutkan?`
+      : `Ditemukan ${toProcess.length} brosur yang belum terekstrak / isinya berubah.\nPerkiraan waktu: ${estText}\n\nLanjutkan ekstraksi menggunakan ${modeLabel}?`;
 
     if (!window.confirm(confirmMsg)) return;
 
+    const batchStartedAt = Date.now();
     cancelMassRef.current = false;
+    setRunStartedAt(batchStartedAt);
+    setRunElapsedMs(0);
+    setRunEstimatedMs(preEstimateMs);
+    setLastRunSummary(null);
     setSelectedBrosurForGen({
       judul: hasManualSelection
         ? `Batch ${modeLabel} (${toProcess.length} Brosur Terpilih)`
@@ -393,10 +534,13 @@ export default function GenerateSQLPage() {
     setIsViewingDatabase(autoSaveToDb && generatorEngine === 'deepseek');
 
     if (generatorEngine === 'deepseek') {
-      // Concurrency pool 3 paralel + auto-retry 1x jika gagal sementara
-      const concurrency = 3;
+      // Concurrency pool 6 paralel (optimal dengan model fast non-reasoning) + auto-retry 1x
+      const concurrency = 6;
       let nextIdx = 0;
       let completedCount = 0;
+      let totalSavedBrosurs = 0;
+      let totalSavedDalils = 0;
+      let failedErrors: string[] = [];
 
       const processOne = async (brosur: any) => {
         for (let attempt = 1; attempt <= 2; attempt++) {
@@ -422,6 +566,8 @@ export default function GenerateSQLPage() {
             if (res.ok) {
               if (Array.isArray(data.items) && data.items.length > 0) {
                 if (autoSaveToDb && !data.skipped) {
+                  totalSavedBrosurs++;
+                  totalSavedDalils += data.savedCount || data.items.length;
                   setProcessPhase('saving');
                   setCurrentProcessLabel(`Tersimpan ${data.items.length} dalil dari "${brosur.judul}"`);
                 }
@@ -430,14 +576,20 @@ export default function GenerateSQLPage() {
               return;
             }
             if (attempt === 2) {
-              console.warn('Mass DeepSeek failed on', brosur.id, data.error);
+              const errMsg = data?.error || `HTTP ${res.status}`;
+              console.warn('Mass DeepSeek failed on', brosur.id, errMsg);
+              failedErrors.push(`${brosur.judul || brosur.id}: ${errMsg}`);
             }
-          } catch (err) {
+          } catch (err: any) {
             if (attempt === 2) {
-              console.warn('Mass DeepSeek error on', brosur.id, err);
+              const errMsg = err?.message || String(err);
+              console.warn('Mass DeepSeek error on', brosur.id, errMsg);
+              failedErrors.push(`${brosur.judul || brosur.id}: ${errMsg}`);
             }
           }
-          await new Promise(r => setTimeout(r, 800));
+          if (attempt < 2) {
+            await new Promise(r => setTimeout(r, 300));
+          }
         }
       };
 
@@ -454,14 +606,33 @@ export default function GenerateSQLPage() {
       await Promise.all(workers);
       if (autoSaveToDb) {
         fetchBrosurs();
+        if (totalSavedDalils > 0) {
+          await sendHadistUpdatePushNotification(totalSavedBrosurs, totalSavedDalils);
+        }
       }
+      setLastRunSummary({
+        totalBrosur: completedCount,
+        estimatedMs: preEstimateMs,
+        actualMs: Date.now() - batchStartedAt,
+        engine: 'deepseek',
+        stopped: cancelMassRef.current,
+      });
       setGenerating(false);
+      setRunStartedAt(null);
       setProcessPhase('idle');
       setCurrentProcessLabel('');
+      if (failedErrors.length > 0) {
+        alert(
+          `${failedErrors.length} brosur gagal digenerate dengan DeepSeek:\n\n` +
+            failedErrors.slice(0, 5).join('\n') +
+            (failedErrors.length > 5 ? `\n...dan ${failedErrors.length - 5} lainnya.` : '')
+        );
+      }
       return;
     }
 
     setProcessPhase('analyzing');
+    let regexProcessed = 0;
     for (let i = 0; i < toProcess.length; i++) {
       if (cancelMassRef.current) break;
       const brosur = toProcess[i];
@@ -469,10 +640,19 @@ export default function GenerateSQLPage() {
       await new Promise(resolve => setTimeout(resolve, 10));
       const extracted = extractHadistFromText(brosur.teks_bersih || '', brosur.id);
       setDraftHadists(prev => [...prev, ...extracted]);
+      regexProcessed++;
       setMassProgress({ current: i + 1, total: toProcess.length });
     }
 
+    setLastRunSummary({
+      totalBrosur: regexProcessed,
+      estimatedMs: preEstimateMs,
+      actualMs: Date.now() - batchStartedAt,
+      engine: 'regex',
+      stopped: cancelMassRef.current,
+    });
     setGenerating(false);
+    setRunStartedAt(null);
     setProcessPhase('idle');
     setCurrentProcessLabel('');
   };
@@ -620,9 +800,11 @@ export default function GenerateSQLPage() {
       if (!saveRes.ok) {
         alert('Gagal menyimpan: ' + (saveJson.error || 'Server Error'));
       } else {
-        alert(`Berhasil menyimpan ${saveJson.savedCount || payload.length} dalil ke database!`);
+        const savedCnt = saveJson.savedCount || payload.length;
+        alert(`Berhasil menyimpan ${savedCnt} dalil ke database!`);
         fetchBrosurs();
         setIsViewingDatabase(true);
+        await sendHadistUpdatePushNotification(uniqueBrosurIds.length || 1, savedCnt);
       }
     } catch (e: any) {
       alert('Error: ' + e.message);
@@ -768,6 +950,20 @@ export default function GenerateSQLPage() {
                 <span>Auto-Simpan DB</span>
               </label>
 
+              <label
+                className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer px-1"
+                title="Kirim push notifikasi ke HP Flutter (topik hadits_update) setelah dalil baru tersimpan ke DB"
+              >
+                <input
+                  type="checkbox"
+                  checked={notifyFlutterUsers}
+                  onChange={(e) => setNotifyFlutterUsers(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                />
+                <Bell className="w-3.5 h-3.5 text-sky-600" />
+                <span>Notif Unduhan Flutter</span>
+              </label>
+
               <select
                 value={targetStatus}
                 onChange={(e) => setTargetStatus(e.target.value as 'terverifikasi' | 'mentah')}
@@ -887,6 +1083,27 @@ export default function GenerateSQLPage() {
                   )}
                 </div>
                 <p className="text-xs mt-0.5 truncate opacity-90">{currentProcessLabel}</p>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-[11px] font-semibold">
+                  <span>
+                    Waktu Berjalan: <strong>{formatDurationLabel(runElapsedMs)}</strong>
+                  </span>
+                  {runEstimatedMs > 0 && (
+                    <span>
+                      Perkiraan Awal: <strong>{formatDurationLabel(runEstimatedMs, true)}</strong>
+                    </span>
+                  )}
+                  {massProgress.total > 1 && massProgress.current > 0 && massProgress.current < massProgress.total && (
+                    <span>
+                      Sisa (ETA):{' '}
+                      <strong>
+                        {formatDurationLabel(
+                          (runElapsedMs / massProgress.current) * (massProgress.total - massProgress.current),
+                          true
+                        )}
+                      </strong>
+                    </span>
+                  )}
+                </div>
                 {massProgress.total > 0 && (
                   <div className={`w-full h-2 rounded-full overflow-hidden mt-2 ${processPhase === 'saving' ? 'bg-emerald-200' : 'bg-amber-200'}`}>
                     <div
@@ -907,6 +1124,82 @@ export default function GenerateSQLPage() {
                 Hentikan
               </button>
             )}
+          </div>
+        )}
+
+        {/* Ringkasan Perbandingan Perkiraan vs Realisasi Waktu */}
+        {!generating && lastRunSummary && (() => {
+          const diffMs = lastRunSummary.actualMs - lastRunSummary.estimatedMs;
+          const isFaster = diffMs <= 0;
+          const absDiffMs = Math.abs(diffMs);
+          const avgMs =
+            lastRunSummary.totalBrosur > 0
+              ? lastRunSummary.actualMs / lastRunSummary.totalBrosur
+              : lastRunSummary.actualMs;
+
+          return (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+              <div className="flex items-start gap-3">
+                <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="text-xs font-extrabold text-emerald-900 uppercase tracking-wider">
+                    {lastRunSummary.stopped ? 'Generate Dihentikan' : 'Generate Selesai'} • {lastRunSummary.totalBrosur} Brosur ({lastRunSummary.engine === 'deepseek' ? 'DeepSeek AI' : 'Regex Lokal'})
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700">
+                    <span>
+                      Perkiraan Awal: <strong className="text-slate-900">{formatDurationLabel(lastRunSummary.estimatedMs, true)}</strong>
+                    </span>
+                    <span>
+                      Realisasi Aktual: <strong className="text-emerald-800">{formatDurationLabel(lastRunSummary.actualMs)}</strong>
+                    </span>
+                    <span className={`font-bold ${isFaster ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {absDiffMs < 500
+                        ? 'Sesuai perkiraan'
+                        : isFaster
+                          ? `Lebih cepat ${formatDurationLabel(absDiffMs)}`
+                          : `Lebih lama ${formatDurationLabel(absDiffMs)}`}
+                    </span>
+                    {lastRunSummary.totalBrosur > 0 && (
+                      <span className="text-slate-500">
+                        (~{formatDurationLabel(avgMs)}/brosur)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLastRunSummary(null)}
+                className="self-end sm:self-center p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-100 transition cursor-pointer"
+                title="Tutup ringkasan waktu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* Banner Status Push Notifikasi Unduhan Flutter */}
+        {pushNotifBanner && (
+          <div className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 text-xs ${
+            pushNotifBanner.status === 'sent'
+              ? 'bg-sky-50 border-sky-200 text-sky-900'
+              : pushNotifBanner.status === 'simulated'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bell className="w-4 h-4 shrink-0" />
+              <span className="font-semibold">{pushNotifBanner.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPushNotifBanner(null)}
+              className="p-1 rounded-lg hover:bg-black/5 transition cursor-pointer shrink-0"
+              title="Tutup info notifikasi"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
@@ -980,29 +1273,82 @@ export default function GenerateSQLPage() {
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                   </div>
 
-                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                  <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
                     <span className="text-[11px] font-semibold text-slate-500">Tahun:</span>
-                    <select
-                      value={filterTahunMulai}
-                      onChange={(e) => setFilterTahunMulai(e.target.value)}
-                      className="text-xs bg-transparent font-semibold text-slate-700 focus:outline-none cursor-pointer"
-                    >
-                      <option value="">Semua</option>
-                      {availableYears.map(year => (
-                        <option key={year} value={year}>{year}</option>
-                      ))}
-                    </select>
-                    <span className="text-slate-400 text-xs">–</span>
-                    <select
-                      value={filterTahunAkhir}
-                      onChange={(e) => setFilterTahunAkhir(e.target.value)}
-                      className="text-xs bg-transparent font-semibold text-slate-700 focus:outline-none cursor-pointer"
-                    >
-                      <option value="">Semua</option>
-                      {availableYears.map(year => (
-                        <option key={year} value={year}>{year}</option>
-                      ))}
-                    </select>
+                    {yearFilterMode === 'single' ? (
+                      <select
+                        value={filterTahunMulai}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === '__range__') {
+                            setYearFilterMode('range');
+                            if (!filterTahunMulai && availableYears.length > 0) {
+                              const newest = availableYears[0].toString();
+                              const oldest = availableYears[availableYears.length - 1].toString();
+                              setFilterTahunMulai(oldest);
+                              setFilterTahunAkhir(newest);
+                            }
+                            return;
+                          }
+                          setFilterTahunMulai(val);
+                          setFilterTahunAkhir(val);
+                        }}
+                        className="text-xs bg-transparent font-semibold text-slate-700 focus:outline-none cursor-pointer"
+                      >
+                        <option value="">Semua Tahun</option>
+                        <option value="__range__">Range Tahun (Dari - Sampai)</option>
+                        {availableYears.map(year => (
+                          <option key={year} value={year}>{year}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <>
+                        <select
+                          value={filterTahunMulai}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setFilterTahunMulai(val);
+                            if (val && filterTahunAkhir && parseInt(val) > parseInt(filterTahunAkhir)) {
+                              setFilterTahunAkhir(val);
+                            }
+                          }}
+                          className="text-xs bg-transparent font-semibold text-slate-700 focus:outline-none cursor-pointer"
+                        >
+                          <option value="">Dari (Semua)</option>
+                          {availableYears.map(year => (
+                            <option key={year} value={year}>{year}</option>
+                          ))}
+                        </select>
+                        <span className="text-slate-400 text-xs">–</span>
+                        <select
+                          value={filterTahunAkhir}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setFilterTahunAkhir(val);
+                            if (val && filterTahunMulai && parseInt(val) < parseInt(filterTahunMulai)) {
+                              setFilterTahunMulai(val);
+                            }
+                          }}
+                          className="text-xs bg-transparent font-semibold text-slate-700 focus:outline-none cursor-pointer"
+                        >
+                          <option value="">Sampai (Semua)</option>
+                          {availableYears.map(year => (
+                            <option key={year} value={year}>{year}</option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setYearFilterMode('single');
+                            setFilterTahunAkhir(filterTahunMulai);
+                          }}
+                          className="ml-1 px-1.5 py-0.5 text-[10px] font-bold text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded border border-slate-200 cursor-pointer"
+                          title="Kembali ke pilihan 1 tahun saja"
+                        >
+                          ×
+                        </button>
+                      </>
+                    )}
                   </div>
 
                   <select
@@ -1028,6 +1374,21 @@ export default function GenerateSQLPage() {
                     <Eye className="w-3.5 h-3.5 text-slate-500" />
                     Lihat Hasil DB
                   </button>
+
+                  {(() => {
+                    const targetCount = selectedIds.size > 0 ? selectedIds.size : needsActionCount;
+                    if (targetCount <= 0) return null;
+                    const estMs = estimateGenerateDurationMs(targetCount, generatorEngine);
+                    return (
+                      <span
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200/80 text-amber-800 text-[11px] font-bold"
+                        title={`Estimasi waktu untuk ${targetCount} brosur menggunakan ${generatorEngine === 'deepseek' ? 'DeepSeek AI (6 paralel)' : 'Regex Lokal'}`}
+                      >
+                        <Clock className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Perkiraan: {formatDurationLabel(estMs, true)}</span>
+                      </span>
+                    );
+                  })()}
 
                   <button
                     type="button"

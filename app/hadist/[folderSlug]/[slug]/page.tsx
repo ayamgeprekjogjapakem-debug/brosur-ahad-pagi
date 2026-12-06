@@ -144,7 +144,7 @@ export default function PublicHadistDetailPage({ params }: { params: Promise<{ f
                 <p 
                   className="text-right text-[26px] md:text-[30px] leading-[2.2] md:leading-[2.5] text-slate-900" 
                   dir="rtl"
-                  style={{ fontFamily: "'Traditional Arabic', 'Amiri', 'Scheherazade New', serif" }}
+                  style={{ fontFamily: "var(--font-scheherazade), var(--font-amiri), serif" }}
                 >
                   {hadist.teks_arab}
                 </p>
@@ -154,7 +154,7 @@ export default function PublicHadistDetailPage({ params }: { params: Promise<{ f
                 <p 
                   className="text-right text-[26px] md:text-[30px] leading-[2.2] md:leading-[2.5] text-slate-900" 
                   dir="rtl"
-                  style={{ fontFamily: "'Traditional Arabic', 'Amiri', 'Scheherazade New', serif" }}
+                  style={{ fontFamily: "var(--font-scheherazade), var(--font-amiri), serif" }}
                 >
                   {hadist.teks_bersih}
                 </p>

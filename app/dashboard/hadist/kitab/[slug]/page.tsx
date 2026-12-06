@@ -21,8 +21,15 @@ import {
   ChevronLeft,
   ChevronRight,
   Database,
+  Bell,
+  Trash2,
 } from 'lucide-react';
 import { KITAB_CATALOG } from '@/utils/kitabCatalog';
+import {
+  HadistPushNotifResult,
+  HadistSyncChangeKind,
+  sendHadistSyncPushNotification,
+} from '@/utils/hadistPushNotif';
 
 interface RelatedBrosur {
   id: string;
@@ -83,6 +90,11 @@ export default function DetailKitabPage() {
     failed: number;
   }>({ running: false, current: 0, total: 0, label: '', succeeded: 0, failed: 0 });
   const cancelBatchRef = useRef(false);
+
+  // Push Notifikasi Flutter (hadits_update -> UpdateBrosurScreenV2) & Delete State
+  const [notifyFlutterUsers, setNotifyFlutterUsers] = useState(true);
+  const [pushNotifBanner, setPushNotifBanner] = useState<HadistPushNotifResult | null>(null);
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(new Set());
 
   // Quick Edit / Bulk Adjust Modal State
   const [editItem, setEditItem] = useState<any>(null);
@@ -207,7 +219,11 @@ export default function DetailKitabPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'DeepSeek API gagal');
-      return { ok: true, savedCount: data.savedCount ?? data.items?.length ?? 0 };
+      return {
+        ok: true,
+        savedCount: data.savedCount ?? data.items?.length ?? 0,
+        unknownCount: Number(data.unknownCount || 0),
+      };
     } finally {
       setRunningDeepSeekIds((prev) => {
         const next = new Set(prev);
@@ -215,6 +231,23 @@ export default function DetailKitabPage() {
         return next;
       });
     }
+  };
+
+  const triggerFlutterSyncNotif = async (
+    kind: HadistSyncChangeKind,
+    itemCount: number,
+    brosurCount = 0,
+    sampleTitle?: string
+  ) => {
+    if (!notifyFlutterUsers || itemCount <= 0) return;
+    const result = await sendHadistSyncPushNotification({
+      kind,
+      itemCount,
+      brosurCount,
+      sampleTitle,
+      kitabName: kitabMeta?.nama || slugStr,
+    });
+    setPushNotifBanner(result);
   };
 
   const handleSingleReverseDeepSeek = async (b: RelatedBrosur) => {
@@ -227,8 +260,16 @@ export default function DetailKitabPage() {
     }
     try {
       const r = await regenerateSingleBrosur(b.id, b.judul);
-      alert(`Selesai! ${r.savedCount} dalil tersimpan & diperbarui dari "${b.judul}".`);
+      if (slugStr === 'tidak-dikenal' && r.unknownCount > 0) {
+        const classified = Math.max(0, r.savedCount - r.unknownCount);
+        alert(
+          `Selesai! ${r.savedCount} dalil diperbarui dari "${b.judul}".\n• ${classified} dalil berhasil diklasifikasikan ke kitabnya.\n• ${r.unknownCount} dalil tetap di Tidak Dikenal karena naskah brosur tidak mencantumkan nama kitab.`
+        );
+      } else {
+        alert(`Selesai! ${r.savedCount} dalil tersimpan & diperbarui dari "${b.judul}".`);
+      }
       fetchDetail(true);
+      await triggerFlutterSyncNotif('adjust', r.savedCount || 1, 1, b.judul);
     } catch (e: any) {
       alert('Gagal Re-Generate DeepSeek: ' + (e.message || e));
     }
@@ -256,6 +297,7 @@ export default function DetailKitabPage() {
 
     let okCount = 0;
     let errCount = 0;
+    let totalSavedDalil = 0;
     for (let i = 0; i < relatedBrosurs.length; i++) {
       if (cancelBatchRef.current) break;
       const b = relatedBrosurs[i];
@@ -268,8 +310,9 @@ export default function DetailKitabPage() {
         failed: errCount,
       });
       try {
-        await regenerateSingleBrosur(b.id, b.judul);
+        const res = await regenerateSingleBrosur(b.id, b.judul);
         okCount++;
+        totalSavedDalil += res.savedCount || 0;
       } catch {
         errCount++;
       }
@@ -284,6 +327,9 @@ export default function DetailKitabPage() {
       failed: errCount,
     });
     fetchDetail(true);
+    if (okCount > 0) {
+      await triggerFlutterSyncNotif('adjust', totalSavedDalil || okCount, okCount);
+    }
   };
 
   const openQuickEdit = (item: any) => {
@@ -325,6 +371,7 @@ export default function DetailKitabPage() {
       if (!res.ok) throw new Error(data.error || 'Gagal menyimpan');
       setEditItem(null);
       fetchDetail(true);
+      await triggerFlutterSyncNotif('adjust', 1);
     } catch (err: any) {
       alert('Gagal menyimpan penyesuaian: ' + (err.message || err));
     } finally {
@@ -361,12 +408,76 @@ export default function DetailKitabPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Bulk update gagal');
+      const adjustedCount = selectedIds.size;
       setSelectedIds(new Set());
       setBulkKitabTarget('');
       setBulkKelompokTarget('');
       fetchDetail(true);
+      await triggerFlutterSyncNotif('adjust', adjustedCount);
     } catch (e: any) {
       alert('Gagal memperbarui massal: ' + (e.message || e));
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
+  const handleDeleteItem = async (item: any) => {
+    if (!item?.id) return;
+    if (!window.confirm('Hapus item dalil ini dari database? Data di perangkat Flutter juga akan ikut tersinkron terhapus saat update.')) {
+      return;
+    }
+    setDeletingIds((prev) => new Set(prev).add(item.id));
+    try {
+      const res = await fetch(`/api/hadist/items?id=${encodeURIComponent(item.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Gagal menghapus item');
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+      fetchDetail(true);
+      await triggerFlutterSyncNotif('delete', 1);
+    } catch (e: any) {
+      alert('Gagal menghapus item: ' + (e.message || e));
+    } finally {
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    if (!window.confirm(`Hapus ${ids.length} item dalil terpilih secara permanen?\nPerubahan penghapusan akan disinkronkan ke perangkat Flutter.`)) {
+      return;
+    }
+    setBulkSaving(true);
+    let deletedCount = 0;
+    try {
+      for (let i = 0; i < ids.length; i += 8) {
+        const chunk = ids.slice(i, i + 8);
+        const results = await Promise.all(
+          chunk.map((id) =>
+            fetch(`/api/hadist/items?id=${encodeURIComponent(id)}`, { method: 'DELETE' })
+              .then((r) => r.ok)
+              .catch(() => false)
+          )
+        );
+        deletedCount += results.filter(Boolean).length;
+      }
+      setSelectedIds(new Set());
+      fetchDetail(true);
+      if (deletedCount > 0) {
+        await triggerFlutterSyncNotif('delete', deletedCount);
+      }
+    } catch (e: any) {
+      alert('Gagal menghapus massal: ' + (e.message || e));
     } finally {
       setBulkSaving(false);
     }
@@ -446,6 +557,20 @@ export default function DetailKitabPage() {
               Reverse Brosur &amp; Re-Generate DeepSeek ({relatedBrosurs.length})
             </button>
 
+            <label
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white border border-slate-200 text-slate-700 cursor-pointer"
+              title="Kirim push notifikasi ke HP Flutter (topik hadits_update) setiap kali data disesuaikan, ditambah, atau dihapus"
+            >
+              <input
+                type="checkbox"
+                checked={notifyFlutterUsers}
+                onChange={(e) => setNotifyFlutterUsers(e.target.checked)}
+                className="w-3.5 h-3.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+              />
+              <Bell className="w-3.5 h-3.5 text-sky-600" />
+              <span>Notif Unduhan Flutter</span>
+            </label>
+
             <button
               type="button"
               onClick={() => fetchDetail(true)}
@@ -457,6 +582,29 @@ export default function DetailKitabPage() {
             </button>
           </div>
         </div>
+
+        {pushNotifBanner && (
+          <div className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 text-xs ${
+            pushNotifBanner.status === 'sent'
+              ? 'bg-sky-50 border-sky-200 text-sky-900'
+              : pushNotifBanner.status === 'simulated'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bell className="w-4 h-4 shrink-0" />
+              <span className="font-semibold">{pushNotifBanner.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPushNotifBanner(null)}
+              className="p-1 rounded-lg hover:bg-black/5 transition cursor-pointer shrink-0"
+              title="Tutup info notifikasi"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Hero Header */}
         <div
@@ -912,6 +1060,17 @@ export default function DetailKitabPage() {
                   >
                     {bulkSaving ? 'Menyimpan...' : 'Terapkan'}
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={handleBulkDelete}
+                    disabled={bulkSaving}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                    title="Hapus semua item terpilih"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus ({selectedIds.size})
+                  </button>
                 </div>
               </div>
             )}
@@ -1058,6 +1217,19 @@ export default function DetailKitabPage() {
                                 title="Sesuaikan Kitab / Kelompok"
                               >
                                 <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingIds.has(hadist.id)}
+                                onClick={() => handleDeleteItem(hadist)}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition disabled:opacity-40 cursor-pointer"
+                                title="Hapus Dalil"
+                              >
+                                {deletingIds.has(hadist.id) ? (
+                                  <Loader2 className="w-4 h-4 animate-spin text-rose-600" />
+                                ) : (
+                                  <Trash2 className="w-4 h-4" />
+                                )}
                               </button>
                               <Link
                                 href={`/dashboard/hadist/kitab/${encodeURIComponent(slugStr)}/${hadist.id}`}

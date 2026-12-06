@@ -3,13 +3,17 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { Search, Bookmark, BookOpen, ScrollText, Users, X, Menu, CalendarDays, BrainCircuit, Settings, BookMarked, Sparkles, Plus, MessageSquare, ArrowLeft, Trash2, Clock, Flame, Key, RefreshCw, FolderArchive, ChevronDown, ChevronRight } from 'lucide-react';
+import { Search, Bookmark, BookOpen, ScrollText, Users, X, Menu, CalendarDays, BrainCircuit, Settings, BookMarked, Sparkles, Plus, MessageSquare, ArrowLeft, Trash2, Clock, Flame, Key, RefreshCw, FolderArchive, ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { usePathname, useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import AccessCodeModal from './AccessCodeModal';
 import { checkIsAccessExpired, clearLocalAccessCache, getAccessRemainingSeconds, formatRemainingTime, verifyAccessCodeOnline, isUserAiAccessGranted, formatAccessCode } from '@/utils/accessCodeHelper';
 import { createClient } from '@/utils/supabase/client';
 
+
+const MIN_MAIN_SIDEBAR_WIDTH = 220;
+const MAX_MAIN_SIDEBAR_WIDTH = 420;
+const DEFAULT_MAIN_SIDEBAR_WIDTH = 305;
 
 export default function MainSidebar({
   savedItemsCount = 0,
@@ -41,6 +45,8 @@ export default function MainSidebar({
   onSelectCommunityChat?: (item: { id?: string; slug?: string; title: string; query: string; sessionMessages?: any[] }) => void;
 }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_MAIN_SIDEBAR_WIDTH);
+  const [isResizing, setIsResizing] = useState(false);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [hasAccess, setHasAccess] = useState(true);
   const [hasAiFeature, setHasAiFeature] = useState(false);
@@ -99,6 +105,35 @@ export default function MainSidebar({
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
+
+  React.useEffect(() => {
+    const savedWidth = parseInt(localStorage.getItem('main_sidebar_width') || '', 10);
+    if (!Number.isNaN(savedWidth)) {
+      setSidebarWidth(Math.min(MAX_MAIN_SIDEBAR_WIDTH, Math.max(MIN_MAIN_SIDEBAR_WIDTH, savedWidth)));
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!isResizing) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      const clamped = Math.min(MAX_MAIN_SIDEBAR_WIDTH, Math.max(MIN_MAIN_SIDEBAR_WIDTH, e.clientX));
+      setSidebarWidth(clamped);
+    };
+    const handleMouseUp = () => {
+      setIsResizing(false);
+      localStorage.setItem('main_sidebar_width', String(sidebarWidth));
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [isResizing, sidebarWidth]);
 
   React.useEffect(() => {
     const handleToggle = () => setIsSidebarOpen(prev => !prev);
@@ -282,7 +317,7 @@ export default function MainSidebar({
       isActive: pathname.startsWith('/ai-pustaka'),
       badge: 'AI'
     },
-  ].filter(menu => menu.id !== 'ai-pustaka' || hasAiFeature);
+  ].filter(menu => (menu.id !== 'ai-pustaka' || hasAiFeature) && menu.badge !== 'Tahap Dev');
 
   return (
     <>
@@ -296,11 +331,29 @@ export default function MainSidebar({
 
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-[70] lg:relative transition-all duration-300 ease-in-out overflow-hidden flex flex-col shrink-0 border-r border-slate-200/70
-          ${isSidebarOpen ? 'w-[295px] sm:w-[315px] translate-x-0 bg-[#f0f4f9]' : 'w-0 -translate-x-full lg:translate-x-0 lg:w-[82px] bg-white'}
+        style={{ '--main-sidebar-w': `${sidebarWidth}px` } as React.CSSProperties}
+        className={`fixed inset-y-0 left-0 z-[70] lg:relative ${isResizing ? '' : 'transition-all duration-300 ease-in-out'} overflow-hidden flex flex-col shrink-0 border-r border-slate-200/70
+          ${isSidebarOpen ? 'w-[295px] sm:w-[315px] lg:w-[var(--main-sidebar-w)] translate-x-0 bg-[#f0f4f9]' : 'w-0 -translate-x-full lg:translate-x-0 lg:w-[82px] bg-white'}
         `}
       >
-        <div className={`h-20 px-5 flex items-center ${!isSidebarOpen ? 'justify-center' : 'justify-between'} sticky top-0 ${isSidebarOpen ? 'bg-[#f0f4f9]' : 'bg-white'} z-10 shrink-0 border-b border-slate-200/50`}>
+        {/* Handle Adjust Lebar Sidebar (Min 220px - Max 420px) */}
+        {isSidebarOpen && (
+          <div
+            onMouseDown={(e) => {
+              e.preventDefault();
+              setIsResizing(true);
+            }}
+            onDoubleClick={() => {
+              setSidebarWidth(DEFAULT_MAIN_SIDEBAR_WIDTH);
+              localStorage.setItem('main_sidebar_width', String(DEFAULT_MAIN_SIDEBAR_WIDTH));
+            }}
+            title="Geser untuk atur lebar sidebar (min 220px, max 420px). Klik ganda untuk reset."
+            className={`hidden lg:block absolute top-0 right-0 w-1.5 h-full cursor-col-resize z-40 transition-colors ${
+              isResizing ? 'bg-emerald-500/70' : 'hover:bg-emerald-400/50'
+            }`}
+          />
+        )}
+        <div className={`h-20 px-4 flex items-center ${!isSidebarOpen ? 'justify-center flex-col gap-1.5 py-2' : 'justify-between gap-2'} sticky top-0 ${isSidebarOpen ? 'bg-[#f0f4f9]' : 'bg-white'} z-10 shrink-0 border-b border-slate-200/50`}>
           <Link
             href={aiMode ? '/ai-pustaka' : '/'}
             onClick={(e: React.MouseEvent) => {
@@ -310,7 +363,7 @@ export default function MainSidebar({
               }
               if (window.innerWidth < 1024) setIsSidebarOpen(false);
             }}
-            className={`flex items-center ${!isSidebarOpen ? 'justify-center' : 'gap-3.5'} group text-left cursor-pointer outline-none w-full`}
+            className={`flex items-center ${!isSidebarOpen ? 'justify-center' : 'gap-3 min-w-0 flex-1'} group text-left cursor-pointer outline-none`}
             title={!isSidebarOpen ? (aiMode ? "Asma' (Asisten Majlis Tafsir Al Qur'an)" : 'Pustaka MTA') : undefined}
           >
             {aiMode ? (
@@ -347,14 +400,25 @@ export default function MainSidebar({
               </div>
             )}
           </Link>
-          {isSidebarOpen && (
+          <div className="flex items-center gap-1 shrink-0">
             <button
-              className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition shrink-0"
-              onClick={() => setIsSidebarOpen(false)}
+              type="button"
+              onClick={() => setIsSidebarOpen(prev => !prev)}
+              title={isSidebarOpen ? 'Sembunyikan / Perkecil Sidebar' : 'Tampilkan Sidebar'}
+              aria-label={isSidebarOpen ? 'Sembunyikan Sidebar' : 'Tampilkan Sidebar'}
+              className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition cursor-pointer"
             >
-              <X size={18} />
+              {isSidebarOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}
             </button>
-          )}
+            {isSidebarOpen && (
+              <button
+                className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-700 transition shrink-0"
+                onClick={() => setIsSidebarOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-3.5 space-y-5 custom-scrollbar">

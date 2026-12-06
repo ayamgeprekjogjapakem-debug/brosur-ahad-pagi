@@ -252,6 +252,7 @@ export default function MakkahPortal() {
     setSearchMeta(null);
     setIsShowingSaved(false);
     setVisibleCount(10);
+    loadPopularTopics();
     if (typeof window !== 'undefined') {
       window.history.replaceState({ ...window.history.state, as: '/', url: '/' }, '', '/');
     }
@@ -276,8 +277,8 @@ export default function MakkahPortal() {
 
   const [popularTopics, setPopularTopics] = useState<{ name: string, count: number }[]>([]);
 
-  useEffect(() => {
-    fetch('/api/search/popular')
+  const loadPopularTopics = () => {
+    fetch('/api/search/popular', { cache: 'no-store' })
       .then(res => {
         if (!res.ok) return { topics: [] };
         return res.json();
@@ -287,10 +288,13 @@ export default function MakkahPortal() {
           setPopularTopics(data.topics);
         }
       })
-      .catch(err => {
-        // Fallback default
+      .catch(() => {
         setPopularTopics([]);
       });
+  };
+
+  useEffect(() => {
+    loadPopularTopics();
   }, []);
 
   return (

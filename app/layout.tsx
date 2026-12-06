@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Inter, Amiri, Noto_Naskh_Arabic } from "next/font/google";
+import { Inter, Amiri, Noto_Naskh_Arabic, Scheherazade_New } from "next/font/google";
 import "./globals.css";
 import { SettingsProvider } from "./SettingsContext";
 import AnalyticsTracker from "./AnalyticsTracker";
@@ -8,6 +8,7 @@ import NetworkStatus from "./components/NetworkStatus";
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 const amiri = Amiri({ weight: ["400", "700"], subsets: ["arabic"], variable: "--font-amiri" });
 const notoNaskh = Noto_Naskh_Arabic({ weight: ["400", "700"], subsets: ["arabic"], variable: "--font-trad-arabic" });
+const scheherazade = Scheherazade_New({ weight: ["400", "700"], subsets: ["arabic"], variable: "--font-scheherazade" });
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://brosurmta.vercel.app'), // Ganti dengan URL asli nantinya
@@ -48,7 +49,7 @@ export default async function RootLayout({
       className={`${inter.variable} h-full print:h-auto antialiased`}
       suppressHydrationWarning
     >
-      <body className={`min-h-full print:min-h-0 print:h-auto flex flex-col font-sans bg-zinc-50 text-zinc-900 ${amiri.variable} ${notoNaskh.variable}`} suppressHydrationWarning>
+      <body className={`min-h-full print:min-h-0 print:h-auto flex flex-col font-sans bg-zinc-50 text-zinc-900 ${amiri.variable} ${notoNaskh.variable} ${scheherazade.variable}`} suppressHydrationWarning>
         <AnalyticsTracker />
         <NetworkStatus />
         <SettingsProvider>

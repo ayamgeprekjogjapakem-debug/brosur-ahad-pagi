@@ -78,20 +78,26 @@ export default function ListKitabPage() {
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return kitabRows.filter((r) => {
-      if (filterType === 'quran' && !r.isQuran) return false;
-      if (filterType === 'tisah' && !r.isKutubutTisah) return false;
-      if (filterType === 'tambahan' && (r.isKutubutTisah || r.isQuran || r.slug === 'tidak-dikenal'))
-        return false;
-      if (filterType === 'tidak_dikenal' && r.slug !== 'tidak-dikenal') return false;
-      if (filterType === 'has_data' && r.count === 0 && !r.isQuran) return false;
-      if (!q) return true;
-      return (
-        r.nama.toLowerCase().includes(q) ||
-        r.title.toLowerCase().includes(q) ||
-        r.desc.toLowerCase().includes(q)
-      );
-    });
+    return kitabRows
+      .filter((r) => {
+        if (filterType === 'quran' && !r.isQuran) return false;
+        if (filterType === 'tisah' && !r.isKutubutTisah) return false;
+        if (filterType === 'tambahan' && (r.isKutubutTisah || r.isQuran || r.slug === 'tidak-dikenal'))
+          return false;
+        if (filterType === 'tidak_dikenal' && r.slug !== 'tidak-dikenal') return false;
+        if (filterType === 'has_data' && r.count === 0 && !r.isQuran) return false;
+        if (!q) return true;
+        return (
+          r.nama.toLowerCase().includes(q) ||
+          r.title.toLowerCase().includes(q) ||
+          r.desc.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (a.slug === 'tidak-dikenal' && b.slug !== 'tidak-dikenal') return -1;
+        if (b.slug === 'tidak-dikenal' && a.slug !== 'tidak-dikenal') return 1;
+        return 0;
+      });
   }, [kitabRows, searchQuery, filterType]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / itemsPerPage));

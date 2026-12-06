@@ -11,6 +11,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
   PieChart, Pie, Cell
 } from 'recharts';
+import { sendHadistSyncPushNotification } from '@/utils/hadistPushNotif';
 
 export default function AnalisisHadistPage() {
   const [hadistItems, setHadistItems] = useState<any[]>([]);
@@ -116,6 +117,7 @@ export default function AnalisisHadistPage() {
       alert("Berhasil! Semua data hadist telah direset.");
       fetchHadistItems();
       fetchDashboardSummary(true);
+      await sendHadistSyncPushNotification({ kind: 'delete', itemCount: totalItemsCount || 1 });
     } catch (e: any) {
       alert("Gagal mereset database: " + e.message);
       console.error(e);

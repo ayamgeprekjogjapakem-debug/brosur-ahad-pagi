@@ -12,12 +12,18 @@ import {
 } from 'lucide-react';
 import { createClient } from '@/utils/supabase/client';
 
+const MIN_DASHBOARD_WIDTH = 200;
+const MAX_DASHBOARD_WIDTH = 380;
+const DEFAULT_DASHBOARD_WIDTH = 256;
+
 export default function DashboardSidebar() {
   const pathname = usePathname();
   const router = useRouter();
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_DASHBOARD_WIDTH);
+  const [isResizing, setIsResizing] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
   const supabase = createClient();
 
@@ -27,9 +33,35 @@ export default function DashboardSidebar() {
       setIsMinimized(true);
       window.dispatchEvent(new CustomEvent('sidebar_minimized_changed', { detail: true }));
     }
+    const savedWidth = parseInt(localStorage.getItem('dashboard_sidebar_width') || '', 10);
+    if (!Number.isNaN(savedWidth)) {
+      setSidebarWidth(Math.min(MAX_DASHBOARD_WIDTH, Math.max(MIN_DASHBOARD_WIDTH, savedWidth)));
+    }
     // Delay mounting slightly to allow state to settle without transition
     setTimeout(() => setIsMounted(true), 10);
   }, []);
+
+  useEffect(() => {
+    if (!isResizing) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      const clamped = Math.min(MAX_DASHBOARD_WIDTH, Math.max(MIN_DASHBOARD_WIDTH, e.clientX));
+      setSidebarWidth(clamped);
+    };
+    const handleMouseUp = () => {
+      setIsResizing(false);
+      localStorage.setItem('dashboard_sidebar_width', String(sidebarWidth));
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [isResizing, sidebarWidth]);
 
   const toggleSidebar = () => {
     const nextState = !isMinimized;
@@ -108,10 +140,26 @@ export default function DashboardSidebar() {
 
   return (
     <aside 
-      className={`${
-        isMinimized ? 'w-[72px]' : 'w-64'
-      } bg-white border-r border-slate-200/80 hidden md:flex flex-col shrink-0 h-full relative z-30 ${isMounted ? 'transition-all duration-300 ease-out' : ''} overflow-hidden select-none`}
+      style={{ width: isMinimized ? 72 : sidebarWidth }}
+      className={`bg-white border-r border-slate-200/80 hidden md:flex flex-col shrink-0 h-full relative z-30 ${isMounted && !isResizing ? 'transition-all duration-300 ease-out' : ''} overflow-hidden select-none`}
     >
+      {/* Handle Adjust Lebar Sidebar (Min 200px - Max 380px) */}
+      {!isMinimized && (
+        <div
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setIsResizing(true);
+          }}
+          onDoubleClick={() => {
+            setSidebarWidth(DEFAULT_DASHBOARD_WIDTH);
+            localStorage.setItem('dashboard_sidebar_width', String(DEFAULT_DASHBOARD_WIDTH));
+          }}
+          title="Geser untuk atur lebar sidebar (min 200px, max 380px). Klik ganda untuk reset."
+          className={`hidden md:block absolute top-0 right-0 w-1.5 h-full cursor-col-resize z-40 transition-colors ${
+            isResizing ? 'bg-emerald-500/70' : 'hover:bg-emerald-400/50'
+          }`}
+        />
+      )}
       {/* Logo & Brand Header */}
       <div className={`h-16 flex items-center px-3.5 border-b border-slate-100 shrink-0 ${isMinimized ? 'justify-center flex-col py-2 gap-1' : 'justify-between'}`}>
         <Link href="/" className="flex items-center gap-2.5 group min-w-0" title="Ke Beranda">
@@ -151,7 +199,10 @@ export default function DashboardSidebar() {
             )}
             <div className="space-y-0.5">
               {group.items.map((item) => {
-                const isActive = pathname === item.href;
+                const isActive =
+                  item.href === '/dashboard'
+                    ? pathname === '/dashboard'
+                    : pathname === item.href || pathname.startsWith(`${item.href}/`);
                 const Icon = item.icon;
                 return (
                   <Link 

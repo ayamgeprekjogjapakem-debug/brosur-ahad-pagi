@@ -465,7 +465,7 @@ export default function HadistBookDetailPage({ params }: { params: Promise<{ fol
                         <p 
                           className="text-xl sm:text-2xl text-slate-900 text-right leading-loose" 
                           dir="rtl"
-                          style={{ fontFamily: "'Traditional Arabic', 'Amiri', 'Scheherazade New', serif" }}
+                          style={{ fontFamily: "var(--font-scheherazade), var(--font-amiri), serif" }}
                         >
                           {h.teks_arab}
                         </p>
@@ -609,7 +609,7 @@ export default function HadistBookDetailPage({ params }: { params: Promise<{ fol
                     <p 
                       className="text-xl sm:text-2xl text-slate-900 text-right leading-loose" 
                       dir="rtl"
-                      style={{ fontFamily: "'Traditional Arabic', 'Amiri', 'Scheherazade New', serif" }}
+                      style={{ fontFamily: "var(--font-scheherazade), var(--font-amiri), serif" }}
                     >
                       {selectedHadist.teks_arab}
                     </p>

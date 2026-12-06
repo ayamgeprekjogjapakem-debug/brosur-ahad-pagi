@@ -431,7 +431,7 @@ function HadistPageContent() {
                             <p 
                               className="text-[20px] leading-[1.8] text-right text-slate-700 line-clamp-2" 
                               dir="rtl"
-                              style={{ fontFamily: "'Traditional Arabic', 'Amiri', 'Scheherazade New', serif" }}
+                              style={{ fontFamily: "var(--font-scheherazade), var(--font-amiri), serif" }}
                             >
                               <HighlightText text={hadist.teks_arab} highlight={search} />
                             </p>
@@ -544,7 +544,7 @@ function HadistPageContent() {
                   <p 
                     className="text-[26px] sm:text-[30px] leading-[2] sm:leading-[2.2] text-right text-slate-800 tracking-wide" 
                     dir="rtl"
-                    style={{ fontFamily: "'Traditional Arabic', 'Amiri', 'Scheherazade New', serif" }}
+                    style={{ fontFamily: "var(--font-scheherazade), var(--font-amiri), serif" }}
                   >
                     {selectedHadist.teks_arab}
                   </p>

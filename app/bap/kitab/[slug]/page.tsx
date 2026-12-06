@@ -7,8 +7,11 @@ import {
   ArrowLeft,
   BookMarked,
   BookOpen,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   FileText,
   Filter,
   Loader2,
@@ -44,6 +47,61 @@ export default function BapKitabDetailPage() {
   // Standard Kitab specific state
   const [juzFilter, setJuzFilter] = useState('');
   const [showBrosursPanel, setShowBrosursPanel] = useState(false);
+
+  // Copy menu state (default: 'all' = Semuanya)
+  const [copyMode, setCopyMode] = useState<'all' | 'arabic' | 'translation'>('all');
+  const [openCopyMenuKey, setOpenCopyMenuKey] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const handleCopyDalil = async (
+    itemKey: string,
+    data: {
+      arabic?: string | null;
+      translation?: string | null;
+      reference?: string | null;
+      brosurTitle?: string | null;
+    },
+    modeOverride?: 'all' | 'arabic' | 'translation'
+  ) => {
+    const activeMode = modeOverride || copyMode;
+    if (modeOverride) setCopyMode(modeOverride);
+    setOpenCopyMenuKey(null);
+
+    const arab = (data.arabic || '').trim();
+    const terj = (data.translation || '').trim();
+    const ref = (data.reference || '').trim();
+    const brosur = (data.brosurTitle || '').trim();
+
+    const parts: string[] = [];
+    if (activeMode === 'arabic') {
+      if (arab && arab !== '-') parts.push(arab);
+    } else if (activeMode === 'translation') {
+      if (terj) parts.push(terj);
+    } else {
+      if (arab && arab !== '-') parts.push(arab);
+      if (terj) parts.push(terj);
+      const meta: string[] = [];
+      if (ref) meta.push(`Sumber: ${ref}`);
+      if (brosur) meta.push(`Brosur: ${brosur}`);
+      if (meta.length > 0) parts.push(meta.join('\n'));
+    }
+
+    if (parts.length === 0) {
+      if (arab && arab !== '-') parts.push(arab);
+      else if (terj) parts.push(terj);
+    }
+
+    const finalText = `${parts.join('\n\n')}\n\n- Pustaka MTA`;
+    try {
+      await navigator.clipboard.writeText(finalText);
+      setCopiedKey(itemKey);
+      setTimeout(() => {
+        setCopiedKey((prev) => (prev === itemKey ? null : prev));
+      }, 2000);
+    } catch {
+      alert('Gagal menyalin ke clipboard.');
+    }
+  };
 
   // Read initial ?surah= if Al-Qur'an
   useEffect(() => {
@@ -395,12 +453,80 @@ export default function BapKitabDetailPage() {
                                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200/70 px-3 py-1 rounded-full">
                                   QS. {surahId}:{ayat.nomor_ayat}
                                 </span>
-                                {notes.length > 0 && (
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
-                                    <ScrollText size={11} />
-                                    {notes.length} Note Brosur
-                                  </span>
-                                )}
+                                <div className="flex items-center gap-2">
+                                  {notes.length > 0 && (
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
+                                      <ScrollText size={11} />
+                                      {notes.length} Note Brosur
+                                    </span>
+                                  )}
+                                  {(() => {
+                                    const key = `quran-${ayat.id || ayat.nomor_ayat}`;
+                                    const surahLabel = `${payload?.activeSurah?.nama_latin || `Surah ${surahId}`} : ${ayat.nomor_ayat}`;
+                                    return (
+                                      <div className="relative inline-flex items-center">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleCopyDalil(key, {
+                                              arabic: ayat.teks_arab,
+                                              translation: ayat.teks_indonesia,
+                                              reference: `QS. ${surahLabel}`,
+                                            })
+                                          }
+                                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-l-lg border text-[11px] font-semibold transition cursor-pointer ${
+                                            copiedKey === key
+                                              ? 'bg-emerald-600 text-white border-emerald-600'
+                                              : 'bg-slate-50 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border-slate-200'
+                                          }`}
+                                          title={`Salin (${copyMode === 'all' ? 'Semuanya' : copyMode === 'arabic' ? 'Hanya Arabic' : 'Artinya Saja'})`}
+                                        >
+                                          {copiedKey === key ? <Check size={12} /> : <Copy size={12} />}
+                                          <span>{copiedKey === key ? 'Tersalin' : 'Copy'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setOpenCopyMenuKey((prev) => (prev === key ? null : key))}
+                                          className="inline-flex items-center justify-center px-1.5 py-1 rounded-r-lg border border-l-0 border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-500 transition cursor-pointer"
+                                          title="Pilih mode salin"
+                                        >
+                                          <ChevronDown size={12} />
+                                        </button>
+                                        {openCopyMenuKey === key && (
+                                          <div className="absolute right-0 top-full mt-1.5 w-44 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-30 text-xs">
+                                            {[
+                                              { id: 'all' as const, label: 'Semuanya (Default)' },
+                                              { id: 'arabic' as const, label: 'Hanya Arabic' },
+                                              { id: 'translation' as const, label: 'Artinya Saja' },
+                                            ].map((opt) => (
+                                              <button
+                                                key={opt.id}
+                                                type="button"
+                                                onClick={() =>
+                                                  handleCopyDalil(
+                                                    key,
+                                                    {
+                                                      arabic: ayat.teks_arab,
+                                                      translation: ayat.teks_indonesia,
+                                                      reference: `QS. ${surahLabel}`,
+                                                    },
+                                                    opt.id
+                                                  )
+                                                }
+                                                className={`w-full text-left px-3 py-1.5 hover:bg-emerald-50 hover:text-emerald-700 flex items-center justify-between cursor-pointer ${
+                                                  copyMode === opt.id ? 'font-bold text-emerald-700 bg-emerald-50/50' : 'text-slate-700'
+                                                }`}
+                                              >
+                                                <span>{opt.label}</span>
+                                                {copyMode === opt.id && <Check size={12} />}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
+                                </div>
                               </div>
 
                               {ayat.teks_arab && (
@@ -644,15 +770,95 @@ export default function BapKitabDetailPage() {
                               )}
                             </div>
 
-                            {tema?.nama_kelompok && temaSlug && (
-                              <Link
-                                href={`/bap/tema/${temaSlug}`}
-                                className={`inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full border hover:opacity-85 transition ${temaStyle.bg} ${temaStyle.text} ${temaStyle.border}`}
-                              >
-                                <Tags size={10} />
-                                {tema.nama_kelompok}
-                              </Link>
-                            )}
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {tema?.nama_kelompok && temaSlug && (
+                                <Link
+                                  href={`/bap/tema/${temaSlug}`}
+                                  className={`inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full border hover:opacity-85 transition ${temaStyle.bg} ${temaStyle.text} ${temaStyle.border}`}
+                                >
+                                  <Tags size={10} />
+                                  {tema.nama_kelompok}
+                                </Link>
+                              )}
+
+                              {(() => {
+                                const key = `hadist-${item.id || idx}`;
+                                const refParts = [
+                                  kitab?.nama || item.rawi_kitab || slug,
+                                  item.juz ? `Juz ${item.juz}` : '',
+                                  item.halaman ? `Hal ${item.halaman}` : '',
+                                  item.no_hadist ? `No. ${item.no_hadist}` : '',
+                                ].filter(Boolean);
+                                const refText = item.perawi_sumber || refParts.join(', ');
+                                const brosurText = item.brosur
+                                  ? `${item.brosur.judul}${item.brosur.tahun ? ` (${item.brosur.tahun})` : ''}`
+                                  : '';
+                                return (
+                                  <div className="relative inline-flex items-center">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleCopyDalil(key, {
+                                          arabic: item.kutipan_arab,
+                                          translation: item.terjemahan,
+                                          reference: refText,
+                                          brosurTitle: brosurText,
+                                        })
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-l-lg border text-[11px] font-semibold transition cursor-pointer ${
+                                        copiedKey === key
+                                          ? 'bg-emerald-600 text-white border-emerald-600'
+                                          : 'bg-slate-50 hover:bg-emerald-50 text-slate-600 hover:text-emerald-700 border-slate-200'
+                                      }`}
+                                      title={`Salin (${copyMode === 'all' ? 'Semuanya' : copyMode === 'arabic' ? 'Hanya Arabic' : 'Artinya Saja'})`}
+                                    >
+                                      {copiedKey === key ? <Check size={12} /> : <Copy size={12} />}
+                                      <span>{copiedKey === key ? 'Tersalin' : 'Copy'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setOpenCopyMenuKey((prev) => (prev === key ? null : key))}
+                                      className="inline-flex items-center justify-center px-1.5 py-1 rounded-r-lg border border-l-0 border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-500 transition cursor-pointer"
+                                      title="Pilih mode salin"
+                                    >
+                                      <ChevronDown size={12} />
+                                    </button>
+                                    {openCopyMenuKey === key && (
+                                      <div className="absolute right-0 top-full mt-1.5 w-44 bg-white border border-slate-200 rounded-xl shadow-lg py-1 z-30 text-xs">
+                                        {[
+                                          { id: 'all' as const, label: 'Semuanya (Default)' },
+                                          { id: 'arabic' as const, label: 'Hanya Arabic' },
+                                          { id: 'translation' as const, label: 'Artinya Saja' },
+                                        ].map((opt) => (
+                                          <button
+                                            key={opt.id}
+                                            type="button"
+                                            onClick={() =>
+                                              handleCopyDalil(
+                                                key,
+                                                {
+                                                  arabic: item.kutipan_arab,
+                                                  translation: item.terjemahan,
+                                                  reference: refText,
+                                                  brosurTitle: brosurText,
+                                                },
+                                                opt.id
+                                              )
+                                            }
+                                            className={`w-full text-left px-3 py-1.5 hover:bg-emerald-50 hover:text-emerald-700 flex items-center justify-between cursor-pointer ${
+                                              copyMode === opt.id ? 'font-bold text-emerald-700 bg-emerald-50/50' : 'text-slate-700'
+                                            }`}
+                                          >
+                                            <span>{opt.label}</span>
+                                            {copyMode === opt.id && <Check size={12} />}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+                            </div>
                           </div>
 
                           {item.kutipan_arab && (

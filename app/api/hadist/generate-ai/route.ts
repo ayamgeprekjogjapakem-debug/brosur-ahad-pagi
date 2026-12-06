@@ -5,6 +5,32 @@ import { computeContentHash } from '@/utils/contentHash';
 import { resolveOpenAiCompatibleTarget } from '@/utils/aiProvider';
 import { invalidateHadistCaches } from '@/utils/hadistCache';
 
+// Queue sederhana di memori proses agar update JSON hadist_extract_hashes dari worker paralel tidak saling menimpa
+let extractHashWriteQueue: Promise<void> = Promise.resolve();
+
+function enqueueHashUpdate(fn: () => Promise<void>): Promise<void> {
+  const next = extractHashWriteQueue.then(fn, fn);
+  extractHashWriteQueue = next.catch(() => {});
+  return next;
+}
+
+const REASONING_MODELS_FOR_EXTRACT = new Set([
+  'deepseek-v4-flash',
+  'deepseek-v4-pro',
+  'deepseek-r1',
+  'deepseek-reasoner',
+]);
+
+function pickFastExtractionModel(provider: string, configuredModel: string): string {
+  if (provider === 'sumopod') {
+    const lower = (configuredModel || '').trim().toLowerCase();
+    if (!lower || REASONING_MODELS_FOR_EXTRACT.has(lower)) {
+      return 'deepseek-v4.1-flash:fast';
+    }
+  }
+  return configuredModel;
+}
+
 /**
  * Mengubah HTML / teks mentah brosur menjadi daftar blok paragraf bernomor
  * dengan memisahkan batas Arab <-> Latin dan membuang boilerplate agar
@@ -201,33 +227,140 @@ function parseDeepSeekItemsJson(rawContent: string): any[] | null {
   return null;
 }
 
-/**
- * Standarisasi penulisan nama kitab/rawi agar filter & pencarian selalu rapi.
- */
-function normalizeRawiKitab(raw: string | null | undefined, isQuran: boolean): string {
-  if (isQuran) return "Al-Qur'an";
-  const s = (raw || '').trim();
-  if (!s) return 'Sumber Tidak Dikenal';
+const EXTRA_KITAB_PATTERNS: Array<{ pattern: RegExp; canonical: string }> = [
+  { pattern: /muttafaq\s*['’`]?alaih/i, canonical: "Muttafaq 'alaih" },
+  { pattern: /maud[hl]u+['’`]?a*t/i, canonical: "Al-Maudhu'at" },
+  { pattern: /la-?\s*a+li(ul)?\s*(al-?)?\s*mashnu/i, canonical: "Al-La'aliul Mashnu'ah" },
+  { pattern: /nailul\s*aut?har/i, canonical: 'Nailul Authar' },
+  { pattern: /fiqh(?:us|u)?\s*sunnah/i, canonical: 'Fiqhus Sunnah' },
+  { pattern: /al-?\s*mughni/i, canonical: 'Al-Mughni' },
+  { pattern: /durr?[ao]t(?:un|ul)?\s*na+sh?ih/i, canonical: 'Durratun Nashihin' },
+  { pattern: /zubd(?:ah|atul)\s*(?:al-?)?wa['’`]?izh?in/i, canonical: 'Durratun Nashihin' },
+  { pattern: /bulughul\s*maram/i, canonical: 'Bulughul Maram' },
+  { pattern: /riyadh?(?:us|ul)\s*sh?alih/i, canonical: 'Riyadhus Shalihin' },
+  { pattern: /subulus\s*salam/i, canonical: 'Subulus Salam' },
+  { pattern: /fathul\s*bari/i, canonical: 'Fathul Bari' },
+  { pattern: /syarah\s*muslim/i, canonical: 'Syarah Muslim' },
+  { pattern: /tuhfatul\s*ahwadzi/i, canonical: 'Tuhfatul Ahwadzi' },
+  { pattern: /aunul\s*ma['’`]?bud/i, canonical: "Aunul Ma'bud" },
+  { pattern: /majma['’`]?uz\s*zawaid/i, canonical: "Majma'uz Zawaid" },
+  { pattern: /kanzul\s*ummal/i, canonical: 'Kanzul Ummal' },
+  { pattern: /jami['’`]?ush\s*sh?aghir/i, canonical: "Al-Jami'ush Shaghir" },
+  { pattern: /silsilah\s*(?:al-?)?ahadits/i, canonical: 'Silsilah Ahadits' },
+  { pattern: /misykat(?:ul)?\s*mashabih/i, canonical: 'Misykatul Mashabih' },
+  { pattern: /targhib\s*(?:wa|wat)?\s*tarhib/i, canonical: 'At-Targhib wat-Tarhib' },
+  { pattern: /ibnu\s*katsir/i, canonical: 'Tafsir Ibnu Katsir' },
+  { pattern: /al-?\s*adzkar/i, canonical: 'Al-Adzkar' },
+];
+
+function matchCanonicalKitab(text: string): string | null {
+  const s = (text || '').trim();
+  if (!s) return null;
   const low = s.toLowerCase();
 
   if (low.includes('qur')) return "Al-Qur'an";
   if (low.includes('bukhari') || low.includes('buchori') || low.includes('bukhori')) return 'Bukhari';
   if (low.includes('muslim')) return 'Muslim';
-  if (low.includes('tirmidzi') || low.includes('turmudzi')) return 'Tirmidzi';
+  if (low.includes('tirmidzi') || low.includes('tirmidi') || low.includes('turmudzi')) return 'Tirmidzi';
   if (low.includes('abu dawud') || low.includes('abu daud') || low.includes('abudaud')) return 'Abu Dawud';
   if (low.includes('nasa')) return "An-Nasa'i";
-  if (low.includes('ibnu majah') || low.includes('ibn majah')) return 'Ibnu Majah';
-  if (low.includes('ahmad')) return 'Ahmad';
+  if (low.includes('ibnu majah') || low.includes('ibn majah') || low.includes('ibnumajah')) return 'Ibnu Majah';
+  if (/\bahmad\b/i.test(low)) return 'Ahmad';
   if (low.includes('malik') || low.includes('muwaththa') || low.includes('muwatha')) return 'Malik';
   if (low.includes('darimi')) return 'Darimi';
   if (low.includes('baihaqi')) return 'Al-Baihaqi';
-  if (low.includes('hakim')) return 'Al-Hakim';
+  if (low.includes('hakim') || low.includes('mustadrak')) return 'Al-Hakim';
   if (low.includes('thabrani') || low.includes('tabrani')) return 'Thabrani';
   if (low.includes('daraquthni') || low.includes('daruquthni')) return 'Daraquthni';
   if (low.includes('ibnu hibban') || low.includes('ibn hibban')) return 'Ibnu Hibban';
-  if (low.includes('ibnu khuzaimah')) return 'Ibnu Khuzaimah';
+  if (low.includes('ibnu khuzaimah') || low.includes('ibn khuzaimah')) return 'Ibnu Khuzaimah';
+  if (low.includes('baghawi')) return 'Al-Baghawi';
+  if (low.includes('abu ya')) return "Abu Ya'la";
+  if (low.includes('bazzar')) return 'Al-Bazzar';
+  if (low.includes('abi syaibah')) return 'Ibnu Abi Syaibah';
+  if (low.includes('abdurraz')) return 'Abdurrazzaq';
+  if (low.includes('syafi')) return "Asy-Syafi'i";
 
-  return s.replace(/^(HR\.?|Imam)\s+/i, '').trim() || 'Sumber Tidak Dikenal';
+  for (const entry of EXTRA_KITAB_PATTERNS) {
+    if (entry.pattern.test(s)) return entry.canonical;
+  }
+
+  return null;
+}
+
+function extractFallbackKitabName(citation: string): string | null {
+  let cleaned = (citation || '').trim();
+  if (!cleaned) return null;
+
+  // Ambil segmen pertama bila dipisah koma atau titik koma sebelum juz/hal
+  cleaned = cleaned
+    .replace(/^[\[\(]+|[\]\)]+$/g, '')
+    .replace(/^(?:hadits\s+(?:palsu|dhaif|lemah|shahih|hasan)\s*,?\s*)/i, '')
+    .replace(/^(?:disebut\s+dalam|terdapat\s+dalam|dalam|lihat|riwayat|hr\.?|imam|kitab)\s+/i, '')
+    .replace(/\s*(?:,|\s)(?:juz|hal\.?|halaman|no\.?|nomor|oleh|cet\.?)\b.*$/i, '')
+    .replace(/\s+\d+\s*[:\-]\s*\d+.*$/i, '')
+    .replace(/^[\[\(]+|[\]\)]+$/g, '')
+    .trim();
+
+  if (
+    !cleaned ||
+    cleaned.length < 3 ||
+    /^(?:\d+|no\.?\s*\d+|juz\s*\d+|hal\.?\s*\d+|tidak\s+dikenal|sumber\s+tidak\s+dikenal|anonim|-)$/i.test(cleaned)
+  ) {
+    return null;
+  }
+
+  // Pastikan ada huruf & bukan kalimat panjang narasi hadits
+  if (!/[a-zA-Z]/.test(cleaned) || cleaned.split(/\s+/).length > 6) {
+    return null;
+  }
+
+  return cleaned;
+}
+
+/**
+ * Standarisasi penulisan nama kitab/rawi agar filter & pencarian selalu rapi.
+ * Jika rawi_kitab kosong/tidak dikenal, coba tarik otomatis dari perawi_sumber atau sitasi di akhir terjemahan.
+ */
+function normalizeRawiKitab(
+  raw: string | null | undefined,
+  isQuran: boolean,
+  perawiSumber?: string | null,
+  terjemahan?: string | null
+): string {
+  if (isQuran) return "Al-Qur'an";
+  const s = (raw || '').trim();
+  const isUnknownRaw = !s || /^(sumber\s+)?tidak\s+dikenal$/i.test(s) || s === '-';
+
+  if (!isUnknownRaw) {
+    const matched = matchCanonicalKitab(s);
+    if (matched) return matched;
+    return s.replace(/^(HR\.?|Imam)\s+/i, '').trim() || 'Sumber Tidak Dikenal';
+  }
+
+  // Fallback 1: cek perawi_sumber (mis. "Al-Maudhu'at 1: 178", "Nailul Authar juz 5, hal. 142")
+  const ps = (perawiSumber || '').trim();
+  if (ps) {
+    const matchedPs = matchCanonicalKitab(ps);
+    if (matchedPs) return matchedPs;
+    const extractedPs = extractFallbackKitabName(ps);
+    if (extractedPs) return extractedPs;
+  }
+
+  // Fallback 2: cek sitasi [...] atau (...) di bagian akhir terjemahan
+  const terjTail = (terjemahan || '').trim().slice(-180);
+  if (terjTail) {
+    const bracketMatches = terjTail.match(/[\[\(]([^\]\)]{3,120})[\]\)]/g);
+    if (bracketMatches && bracketMatches.length > 0) {
+      const lastBracket = bracketMatches[bracketMatches.length - 1];
+      const matchedBr = matchCanonicalKitab(lastBracket);
+      if (matchedBr) return matchedBr;
+      const extractedBr = extractFallbackKitabName(lastBracket);
+      if (extractedBr) return extractedBr;
+    }
+  }
+
+  return 'Sumber Tidak Dikenal';
 }
 
 export async function POST(request: NextRequest) {
@@ -343,7 +476,7 @@ JANGAN menyalin ulang teks Arab atau terjemahan! Cukup kembalikan ANGKA INDEKS B
       "tipe": "quran" | "hadist",
       "arab_idx": [1],
       "terjemah_idx": [2],
-      "rawi_kitab": "Al-Qur'an (jika ayat) atau nama kitab baku: Bukhari, Muslim, Tirmidzi, Abu Dawud, An-Nasa'i, Ibnu Majah, Ahmad, Malik, Darimi, Al-Baihaqi, Al-Hakim, Thabrani, dll. Jika tidak disebut di teks isi 'Sumber Tidak Dikenal'",
+      "rawi_kitab": "Al-Qur'an (jika ayat) atau nama kitab/rujukan yang tertera di teks/sitasi: Bukhari, Muslim, Tirmidzi, Abu Dawud, An-Nasa'i, Ibnu Majah, Ahmad, Malik, Darimi, Al-Baihaqi, Al-Hakim, Thabrani, Nailul Authar, Al-Mughni, Fiqhus Sunnah, Al-Maudhu'at, Al-La'aliul Mashnu'ah, Durratun Nashihin, Bulughul Maram, Tafsir Ibnu Katsir, Muttafaq 'alaih, dll. HANYA isi 'Sumber Tidak Dikenal' jika benar-benar tidak ada nama kitab/perawi/rujukan sama sekali di teks",
       "nama_surat": "hanya jika tipe quran, misal: Al-Baqarah (tanpa awalan QS/Surat), kosongkan jika hadist",
       "no_ayat": "hanya jika tipe quran, misal: '183' atau '183-185', kosongkan jika hadist",
       "juz": "nomor juz jika tertera, kosongkan jika tidak ada",
@@ -361,24 +494,25 @@ ATURAN KETAT:
 1. arab_idx berisi array angka integer indeks blok teks Arab dalil (misal [1] atau [5, 6], boleh [] jika hanya terjemahan).
 2. terjemah_idx berisi array angka integer indeks blok terjemahan dalil (boleh [] jika hanya Arab). HANYA masukkan blok terjemahan dalil, JANGAN masukkan blok keterangan/uraian/penjelasan ustadz!
 3. Bedakan dengan teliti antara Ayat Al-Qur'an (tipe: "quran", wajib isi nama_surat & no_ayat) dan Hadits (tipe: "hadist").
-4. JANGAN mengarang indeks di luar daftar blok. Jika tidak ada dalil sama sekali, kembalikan {"items": []}.`;
+4. JANGAN mengarang indeks di luar daftar blok. Jika tidak ada dalil sama sekali, kembalikan {"items": []}.
+5. Jika di sitasi atau kurung [...] / (...) tertera nama kitab selain Kutubut Tis'ah (misalnya [Nailul Authar juz 5, hal. 142], [Al-Maudhu'at 1: 178], [Al-Mughni 3: 582], [Durratun Nashihin hal. 207]), WAJIB isi rawi_kitab dengan nama kitab tersebut, JANGAN isi "Sumber Tidak Dikenal".`;
 
     const batches = buildBlockBatches(blocks, 11500, 55);
     const endpoint = aiTarget.endpointUrl;
     const aiHeaders = aiTarget.headers;
-    const modelName = aiTarget.model;
+    const modelName = pickFastExtractionModel(aiTarget.provider, aiTarget.model);
 
-    const rawList: any[] = [];
-    let totalPromptTokens = 0;
-    let totalCompletionTokens = 0;
-
-    for (let bIdx = 0; bIdx < batches.length; bIdx++) {
-      const batch = batches[bIdx];
+    const processBatch = async (
+      batch: { startIdx: number; endIdx: number; text: string },
+      bIdx: number
+    ) => {
       const partLabel = batches.length > 1 ? ` (Bagian ${bIdx + 1}/${batches.length}, Blok ${batch.startIdx}-${batch.endIdx})` : '';
       const userPrompt = `Judul Brosur: ${sourceJudul}${partLabel}\n\nDaftar Blok Naskah:\n${batch.text}`;
 
       let parsedItems: any[] | null = null;
       let lastFinishReason = 'unknown';
+      let batchPromptTokens = 0;
+      let batchCompletionTokens = 0;
 
       for (let attempt = 1; attempt <= 2; attempt++) {
         const aiRes = await fetch(endpoint, {
@@ -399,6 +533,7 @@ ATURAN KETAT:
               },
             ],
           }),
+          signal: AbortSignal.timeout(35000),
         });
 
         if (!aiRes.ok) {
@@ -411,17 +546,15 @@ ATURAN KETAT:
             upstreamMsg = errBody.slice(0, 200);
           }
           console.error(`AI API Error (${aiTarget.provider} / ${modelName}):`, aiRes.status, errBody);
-          return NextResponse.json(
-            {
-              error: `Gagal memanggil ${aiTarget.provider === 'sumopod' ? 'SumoPod AI' : 'DeepSeek API'} (HTTP ${aiRes.status}, model: ${modelName})${upstreamMsg ? `: ${upstreamMsg}` : '.'}`,
-            },
-            { status: 502 }
-          );
+          throw {
+            status: 502,
+            message: `Gagal memanggil ${aiTarget.provider === 'sumopod' ? 'SumoPod AI' : 'DeepSeek API'} (HTTP ${aiRes.status}, model: ${modelName})${upstreamMsg ? `: ${upstreamMsg}` : '.'}`,
+          };
         }
 
         const aiJson = await aiRes.json();
-        totalPromptTokens += aiJson.usage?.prompt_tokens || 0;
-        totalCompletionTokens += aiJson.usage?.completion_tokens || 0;
+        batchPromptTokens += aiJson.usage?.prompt_tokens || 0;
+        batchCompletionTokens += aiJson.usage?.completion_tokens || 0;
 
         const choice = aiJson.choices?.[0];
         lastFinishReason = choice?.finish_reason || 'unknown';
@@ -433,13 +566,32 @@ ATURAN KETAT:
       }
 
       if (parsedItems === null) {
-        return NextResponse.json(
-          { error: `Respons DeepSeek tidak berformat JSON valid (finish_reason: ${lastFinishReason}).` },
-          { status: 500 }
-        );
+        throw {
+          status: 500,
+          message: `Respons DeepSeek tidak berformat JSON valid (finish_reason: ${lastFinishReason}).`,
+        };
       }
 
-      rawList.push(...parsedItems);
+      return { parsedItems, batchPromptTokens, batchCompletionTokens };
+    };
+
+    let batchResults: Array<{ parsedItems: any[]; batchPromptTokens: number; batchCompletionTokens: number }>;
+    try {
+      batchResults = await Promise.all(batches.map((batch, bIdx) => processBatch(batch, bIdx)));
+    } catch (batchErr: any) {
+      return NextResponse.json(
+        { error: batchErr?.message || 'Gagal memproses batch ekstraksi AI.' },
+        { status: batchErr?.status || 502 }
+      );
+    }
+
+    const rawList: any[] = [];
+    let totalPromptTokens = 0;
+    let totalCompletionTokens = 0;
+    for (const r of batchResults) {
+      rawList.push(...r.parsedItems);
+      totalPromptTokens += r.batchPromptTokens;
+      totalCompletionTokens += r.batchCompletionTokens;
     }
 
     // STEP 3: Reassembly verbatim dari blocks[idx] + normalisasi + deduplikasi
@@ -482,7 +634,7 @@ ATURAN KETAT:
         (it.perawi_sumber || '').toLowerCase().startsWith('qs') ||
         Boolean((it.nama_surat || '').trim());
 
-      const rawiKitab = normalizeRawiKitab(it.rawi_kitab, isQuran);
+      const rawiKitab = normalizeRawiKitab(it.rawi_kitab, isQuran, it.perawi_sumber, terjemah);
 
       let parsedNamaSurat = (it.nama_surat || '').toString().trim() || null;
       let parsedNoAyat = (it.no_ayat || '').toString().trim() || null;
@@ -589,21 +741,23 @@ ATURAN KETAT:
 
       invalidateHadistCaches();
 
-      // Simpan hash isi brosur agar tidak perlu digenerate ulang kecuali isinya berubah
+      // Simpan hash isi brosur secara serial agar worker paralel tidak saling menimpa
       try {
-        const { data: existingHashRow } = await supabase
-          .from('system_settings')
-          .select('value')
-          .eq('key', 'hadist_extract_hashes')
-          .maybeSingle();
-        let hashes: Record<string, string> = {};
-        if (existingHashRow?.value) {
-          try { hashes = JSON.parse(existingHashRow.value) || {}; } catch {}
-        }
-        hashes[brosur_id] = currentHash;
-        await supabase
-          .from('system_settings')
-          .upsert({ key: 'hadist_extract_hashes', value: JSON.stringify(hashes) }, { onConflict: 'key' });
+        await enqueueHashUpdate(async () => {
+          const { data: existingHashRow } = await supabase
+            .from('system_settings')
+            .select('value')
+            .eq('key', 'hadist_extract_hashes')
+            .maybeSingle();
+          let hashes: Record<string, string> = {};
+          if (existingHashRow?.value) {
+            try { hashes = JSON.parse(existingHashRow.value) || {}; } catch {}
+          }
+          hashes[brosur_id] = currentHash;
+          await supabase
+            .from('system_settings')
+            .upsert({ key: 'hadist_extract_hashes', value: JSON.stringify(hashes) }, { onConflict: 'key' });
+        });
       } catch (hashErr) {
         console.warn('Warning updating extract hash:', hashErr);
       }
@@ -618,6 +772,7 @@ ATURAN KETAT:
           : aiTarget.provider === 'deepseek'
             ? 'deepseek-official'
             : 'openrouter-deepseek',
+      model: modelName,
       blocks_count: blocks.length,
       batches_count: batches.length,
       token_usage: {
@@ -626,6 +781,7 @@ ATURAN KETAT:
       },
       items: normalizedItems,
       savedCount,
+      unknownCount: normalizedItems.filter((it: any) => it.rawi_kitab === 'Sumber Tidak Dikenal').length,
     });
   } catch (err: any) {
     console.error('Error POST /api/hadist/generate-ai:', err);

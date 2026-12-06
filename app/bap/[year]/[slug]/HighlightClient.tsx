@@ -317,7 +317,7 @@ export default function HighlightClient({ brosur }: { brosur: BrosurData }) {
         style={{
           '--base-font-size': `${latinFontSize}px`,
           '--arabic-font-size': `${arabicFontSize}px`,
-          '--arabic-font-family': arabicFontFamily === 'amiri' ? "var(--font-amiri), serif" : "'Traditional Arabic', var(--font-trad-arabic), 'KFGQPC Uthmanic Script HAFS', Arial, serif",
+          '--arabic-font-family': arabicFontFamily === 'amiri' ? "var(--font-amiri), serif" : "var(--font-scheherazade), var(--font-amiri), serif",
         } as React.CSSProperties}
         dangerouslySetInnerHTML={{ __html: brosur.konten.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '').replace(/html,body\s*\{[\s\S]*?\}/gi, '') }}
       />

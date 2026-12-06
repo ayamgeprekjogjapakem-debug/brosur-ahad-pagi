@@ -16,12 +16,13 @@ export async function findBrosurBySlugAndYear(
   if (!slug) return null;
 
   const parsedYear = yearParam && /^\d{4}$/.test(yearParam.trim()) ? parseInt(yearParam.trim(), 10) : null;
+  const underscoreSlug = slug.replace(/-/g, '_');
 
   // 1. Exact match pada slug atau id terlebih dahulu
   const { data: exactMatch } = await supabase
     .from('brosur')
     .select(selectFields)
-    .or(`slug.eq.${slug},id.eq.${slug}`)
+    .or(`slug.eq.${slug},id.eq.${slug},id.eq.${underscoreSlug}`)
     .limit(1)
     .maybeSingle();
 
@@ -33,55 +34,59 @@ export async function findBrosurBySlugAndYear(
     .replace(/^bap-brosur-ahad-pagi-/i, '')
     .trim();
 
-  // 3. Hapus awalan tahun (2026-) atau tanggal (20260531- / 20180218a-)
+  const slugWildcard = withoutPrefix.replace(/[^a-zA-Z0-9%-]/g, '%');
+  const idWildcard = withoutPrefix.replace(/-/g, '_').replace(/[^a-zA-Z0-9%_]/g, '%');
+  const fullTitleWildcard = withoutPrefix.replace(/-/g, '%').replace(/[^a-zA-Z0-9%]/g, '%');
+
+  const runFilteredQuery = async (orFilters: string, withYear: boolean) => {
+    if (!orFilters) return null;
+    let q = supabase.from('brosur').select(selectFields);
+    if (withYear && parsedYear) q = q.eq('tahun', parsedYear);
+    const { data } = await q.or(orFilters).limit(1).maybeSingle();
+    return data || null;
+  };
+
+  // 2a. Prioritas utama: cocokkan slug/id/judul lengkap (termasuk tanggal seperti 20170305a-2007)
+  if (withoutPrefix) {
+    const specificOrFilters = [
+      slugWildcard ? `slug.ilike.%${slugWildcard}%` : '',
+      idWildcard ? `id.ilike.%${idWildcard}%` : '',
+      fullTitleWildcard ? `judul.ilike.%${fullTitleWildcard}%` : '',
+    ]
+      .filter(Boolean)
+      .join(',');
+
+    if (parsedYear) {
+      const specificYearMatch = await runFilteredQuery(specificOrFilters, true);
+      if (specificYearMatch) return specificYearMatch;
+    }
+    const specificGlobalMatch = await runFilteredQuery(specificOrFilters, false);
+    if (specificGlobalMatch) return specificGlobalMatch;
+  }
+
+  // 3. Fallback: hapus awalan tahun/tanggal (misal untuk URL judul bersih tanpa tanggal)
   const withoutYear = withoutPrefix
     .replace(/^\d{8}[a-z]?-?/i, '')
     .replace(/^\d{4}-/i, '')
     .trim();
 
-  const titleWildcard = withoutYear.replace(/-/g, '%').replace(/[^a-zA-Z0-9%]/g, '%');
-  const slugWildcard = withoutPrefix.replace(/[^a-zA-Z0-9%-]/g, '%');
+  // Hindari fallback ke angka generik seperti "2007" saja yang ada di banyak brosur
+  const isMeaningfulWithoutYear = Boolean(withoutYear) && !/^\d+$/.test(withoutYear);
 
-  // 4. Cari dengan filter tahun jika tersedia
-  if (parsedYear) {
-    const orFilters = [
-      withoutPrefix ? `slug.ilike.%${slugWildcard}%` : '',
-      withoutYear ? `slug.ilike.%${withoutYear}%` : '',
+  if (isMeaningfulWithoutYear) {
+    const titleWildcard = withoutYear.replace(/-/g, '%').replace(/[^a-zA-Z0-9%]/g, '%');
+    const fallbackOrFilters = [
+      `slug.ilike.%${withoutYear}%`,
       titleWildcard ? `judul.ilike.%${titleWildcard}%` : '',
     ]
       .filter(Boolean)
       .join(',');
 
-    if (orFilters) {
-      const { data: yearMatch } = await supabase
-        .from('brosur')
-        .select(selectFields)
-        .eq('tahun', parsedYear)
-        .or(orFilters)
-        .limit(1)
-        .maybeSingle();
-
+    if (parsedYear) {
+      const yearMatch = await runFilteredQuery(fallbackOrFilters, true);
       if (yearMatch) return yearMatch;
     }
-  }
-
-  // 5. Fallback pencarian lintas tahun
-  const globalFilters = [
-    withoutPrefix ? `slug.ilike.%${slugWildcard}%` : '',
-    withoutYear ? `slug.ilike.%${withoutYear}%` : '',
-    titleWildcard ? `judul.ilike.%${titleWildcard}%` : '',
-  ]
-    .filter(Boolean)
-    .join(',');
-
-  if (globalFilters) {
-    const { data: fallbackMatch } = await supabase
-      .from('brosur')
-      .select(selectFields)
-      .or(globalFilters)
-      .limit(1)
-      .maybeSingle();
-
+    const fallbackMatch = await runFilteredQuery(fallbackOrFilters, false);
     if (fallbackMatch) return fallbackMatch;
   }
 

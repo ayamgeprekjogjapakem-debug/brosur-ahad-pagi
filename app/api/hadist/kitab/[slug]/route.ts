@@ -8,6 +8,7 @@ import {
 } from '@/utils/kitabCatalog';
 import { getOrSetCachedValue, PUBLIC_CACHE_HEADERS } from '@/utils/hadistCache';
 import { ensureAllSurahMetadata, ensureSurahAyatsSeeded } from '@/utils/quranSeedHelper';
+import { fuzzyScoreText } from '@/utils/fuzzySearch';
 
 interface RelatedBrosurSummary {
   id: string;
@@ -196,18 +197,27 @@ async function handleQuranKitabDetail(request: NextRequest, fresh: boolean) {
     filteredAyats = filteredAyats.filter((a: any) => a.brosur_notes.length > 0);
   }
   if (search) {
-    filteredAyats = filteredAyats.filter(
-      (a: any) =>
-        String(a.nomor_ayat) === search ||
-        (a.teks_arab || '').includes(search) ||
-        (a.teks_indonesia || '').toLowerCase().includes(search) ||
-        (a.teks_latin || '').toLowerCase().includes(search) ||
-        a.brosur_notes.some(
-          (n: any) =>
-            (n.brosur?.judul || '').toLowerCase().includes(search) ||
-            (n.catatan || '').toLowerCase().includes(search)
-        )
-    );
+    filteredAyats = filteredAyats
+      .map((a: any) => {
+        const noteFields = (a.brosur_notes || []).flatMap((n: any) => [
+          n.brosur?.judul,
+          n.catatan,
+        ]);
+        const score =
+          String(a.nomor_ayat) === search
+            ? 100
+            : fuzzyScoreText(search, [
+                String(a.nomor_ayat),
+                a.teks_arab,
+                a.teks_indonesia,
+                a.teks_latin,
+                ...noteFields,
+              ]);
+        return { item: a, score };
+      })
+      .filter((entry: any) => entry.score > 0)
+      .sort((a: any, b: any) => b.score - a.score || Number(a.item.nomor_ayat) - Number(b.item.nomor_ayat))
+      .map((entry: any) => entry.item);
   }
 
   const totalAyatsInView = filteredAyats.length;

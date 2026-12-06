@@ -19,6 +19,7 @@ import {
   parseFolderSortPreferences,
   resolveFolderSortMode,
 } from '@/utils/folderSortHelper';
+import { sendHadistSyncPushNotification } from '@/utils/hadistPushNotif';
 
 interface AdminDataBrosurViewProps {
   initialTab?: 'brosur' | 'koleksi' | 'tahun';
@@ -485,30 +486,29 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
     }
   }, [activeTab, searchTerm, filterFolder, filterTahun, filterParsing, sortBy, currentPage, itemsPerPage]);
 
-  // Handler Parsing Hadits Tunggal (Realtime)
+  // Handler Parsing Hadits Tunggal via DeepSeek AI (Realtime)
   const handleParseSingleBrosur = async (brosurId: string, judul: string, isReparse = false) => {
     setParsingBrosurId(brosurId);
     try {
-      if (isReparse) {
-        // Bersihkan hadits lama brosur ini agar tidak terduplikasi
-        await supabase.from('hadist_brosur').delete().eq('brosur_id', brosurId);
-      }
-
-      const res = await fetch('/api/hadist/generate-from-brosur', {
+      const res = await fetch('/api/hadist/generate-ai', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           brosur_id: brosurId,
+          judul,
           auto_save: true,
+          replace_existing: isReparse,
+          skip_if_unchanged: false,
+          status_hadist: 'terverifikasi',
         }),
       });
 
       const result = await res.json();
       if (!res.ok) {
-        throw new Error(result.error || 'Gagal memproses parsing brosur');
+        throw new Error(result.error || 'Gagal memproses ekstraksi AI brosur');
       }
 
-      const count = result.count || result.items?.length || 0;
+      const count = result.savedCount ?? result.count ?? result.items?.length ?? 0;
 
       // Perbarui state brosurs di tabel secara realtime
       setBrosurs(prev => prev.map(b => {
@@ -536,28 +536,34 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
       });
 
       if (count > 0) {
+        await sendHadistSyncPushNotification({
+          kind: isReparse ? 'adjust' : 'extract',
+          itemCount: count,
+          brosurCount: 1,
+          sampleTitle: judul,
+        });
         setSnackbar({
           show: true,
-          message: isReparse ? 'Parsing Ulang Berhasil!' : 'Parsing Hadits Berhasil!',
-          sub: `Ditemukan & disimpan ${count} hadits dari brosur "${judul}".`
+          message: isReparse ? 'Ekstraksi Ulang AI Berhasil!' : 'Ekstraksi AI Hadits Berhasil!',
+          sub: `Ditemukan & disimpan ${count} dalil dari brosur "${judul}".`
         });
       } else {
         setSnackbar({
           show: true,
-          message: 'Parsing Selesai',
-          sub: `Tidak ditemukan kutipan hadits/matan Arab pada brosur "${judul}".`
+          message: 'Ekstraksi AI Selesai',
+          sub: `Tidak ditemukan kutipan hadits/ayat pada brosur "${judul}".`
         });
       }
       setTimeout(() => setSnackbar(null), 5000);
     } catch (err: any) {
-      console.error('Error parsing single brosur:', err);
-      alert(`Gagal memparsing brosur "${judul}": ${err.message}`);
+      console.error('Error parsing single brosur with AI:', err);
+      alert(`Gagal mengekstrak brosur "${judul}" dengan AI: ${err.message}`);
     } finally {
       setParsingBrosurId(null);
     }
   };
 
-  // Handler Batch Parsing untuk semua brosur yang belum diparsing di halaman aktif
+  // Handler Batch Parsing via AI untuk semua brosur yang belum diparsing di halaman aktif
   const handleBatchParseCurrentPage = async () => {
     const unparsedOnPage = brosurs.filter(b => !b.hadist_brosur || b.hadist_brosur.length === 0);
 
@@ -566,7 +572,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
       return;
     }
 
-    if (!confirm(`Mulai parsing otomatis ${unparsedOnPage.length} brosur yang belum diparsing pada halaman ini?`)) {
+    if (!confirm(`Mulai ekstraksi AI (DeepSeek) untuk ${unparsedOnPage.length} brosur yang belum diekstrak pada halaman ini?`)) {
       return;
     }
 
@@ -583,18 +589,22 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
       });
 
       try {
-        const res = await fetch('/api/hadist/generate-from-brosur', {
+        const res = await fetch('/api/hadist/generate-ai', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             brosur_id: bro.id,
+            judul: bro.judul || '',
             auto_save: true,
+            replace_existing: true,
+            skip_if_unchanged: false,
+            status_hadist: 'terverifikasi',
           }),
         });
 
         if (res.ok) {
           const result = await res.json();
-          const count = result.count || result.items?.length || 0;
+          const count = result.savedCount ?? result.count ?? result.items?.length ?? 0;
           totalFound += count;
           successCount++;
 
@@ -627,10 +637,18 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
     setIsBatchParsing(false);
     setBatchProgress({ current: 0, total: 0, currentTitle: '' });
 
+    if (totalFound > 0) {
+      await sendHadistSyncPushNotification({
+        kind: 'extract',
+        itemCount: totalFound,
+        brosurCount: successCount,
+      });
+    }
+
     setSnackbar({
       show: true,
-      message: 'Batch Parsing Selesai!',
-      sub: `Berhasil memproses ${successCount} brosur. Total ${totalFound} hadits berhasil diekstrak.`
+      message: 'Batch Ekstraksi AI Selesai!',
+      sub: `Berhasil memproses ${successCount} brosur. Total ${totalFound} dalil berhasil diekstrak.`
     });
     setTimeout(() => setSnackbar(null), 6000);
     fetchParsingStats();
