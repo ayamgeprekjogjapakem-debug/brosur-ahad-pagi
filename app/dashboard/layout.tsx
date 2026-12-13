@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { headers } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { resolveServerUserAccess } from '@/utils/supabase/authRoleServer';
 import DashboardSidebar from './components/DashboardSidebar';
@@ -12,14 +13,27 @@ export default async function DashboardLayout({
   children: React.ReactNode;
 }) {
   const supabase = await createClient();
+  const reqHeaders = await headers();
+  const verifiedRole = reqHeaders.get('x-verified-user-role');
+  const verifiedActive = reqHeaders.get('x-verified-user-active');
+  const verifiedEmail = reqHeaders.get('x-verified-user-email');
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  let userEmail = verifiedEmail || '';
+  let role = verifiedRole;
+  let isActive = verifiedActive === 'true';
 
-  if (authError || !user) {
-    redirect('/login');
+  if (!verifiedRole || !verifiedActive) {
+    const { data: { user }, error: authError } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      redirect('/login');
+    }
+
+    const access = await resolveServerUserAccess(user);
+    role = access.role;
+    isActive = access.isActive;
+    userEmail = user.email || '';
   }
-
-  const { role, isActive } = await resolveServerUserAccess(user);
 
   // Role admin aktif dialihkan ke konsol /admin
   if (isActive && role === 'admin') {
@@ -63,7 +77,7 @@ export default async function DashboardLayout({
     <div className="h-screen max-h-screen overflow-hidden bg-[#fafafa] text-slate-800 flex flex-col md:flex-row font-sans selection:bg-emerald-100 selection:text-emerald-900 antialiased select-none">
       <DashboardSidebar />
       <div className="flex-1 w-full h-full overflow-hidden flex flex-col min-w-0 bg-[#fafafa] relative">
-        <DashboardHeader email={user.email} role="superadmin" />
+        <DashboardHeader email={userEmail} role="superadmin" />
         <MainContentWrapper>
           {children}
         </MainContentWrapper>

@@ -12,6 +12,7 @@ import {
   BookMarked,
   Tags,
   FolderArchive,
+  ChevronLeft,
   ChevronRight,
   Sparkles,
   FileText,
@@ -76,6 +77,8 @@ export default function BapPage() {
   const [kitabs, setKitabs] = useState<KitabItem[]>([]);
   const [loadingKitabs, setLoadingKitabs] = useState(false);
   const [kitabsLoaded, setKitabsLoaded] = useState(false);
+  const [kitabPage, setKitabPage] = useState(1);
+  const KITAB_PER_PAGE = 9;
 
   // Tema state (Koleksi Tematik + Tema Dalil)
   const [folders, setFolders] = useState<FolderItem[]>([]);
@@ -90,15 +93,35 @@ export default function BapPage() {
       const t = params.get('tab');
       if (t === 'kitab' || t === 'tema' || t === 'tahun') {
         setActiveTab(t);
+        if (t === 'kitab') {
+          const p = Math.max(1, parseInt(params.get('page') || '1', 10) || 1);
+          setKitabPage(p);
+        }
       }
     } catch {}
   }, []);
 
+  const handleSelectKitabPage = (nextPage: number) => {
+    const safe = Math.max(1, nextPage);
+    setKitabPage(safe);
+    try {
+      const url = new URL(window.location.href);
+      if (safe <= 1) {
+        url.searchParams.delete('page');
+      } else {
+        url.searchParams.set('page', String(safe));
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {}
+  };
+
   const handleSelectTab = (tab: BapTab) => {
     setActiveTab(tab);
     setSearch('');
+    setKitabPage(1);
     try {
       const url = new URL(window.location.href);
+      url.searchParams.delete('page');
       if (tab === 'tahun') {
         url.searchParams.delete('tab');
       } else {
@@ -142,8 +165,11 @@ export default function BapPage() {
           } else {
             data.forEach((d: any) => {
               if (d.tahun) {
-                allYears.add(d.tahun);
-                counts[d.tahun] = (counts[d.tahun] || 0) + 1;
+                const numYear = parseInt(String(d.tahun), 10);
+                if (!isNaN(numYear)) {
+                  allYears.add(numYear);
+                  counts[numYear] = (counts[numYear] || 0) + 1;
+                }
               }
             });
             if (data.length < step) {
@@ -340,6 +366,17 @@ export default function BapPage() {
       'quran al-quran surah ayat'.includes(qLower)
     );
   }, [quranKitab, qLower]);
+
+  useEffect(() => {
+    setKitabPage(1);
+  }, [qLower]);
+
+  const totalKitabPages = Math.max(1, Math.ceil(filteredHadistKitabs.length / KITAB_PER_PAGE));
+  const safeKitabPage = Math.min(kitabPage, totalKitabPages);
+  const paginatedHadistKitabs = useMemo(() => {
+    const start = (safeKitabPage - 1) * KITAB_PER_PAGE;
+    return filteredHadistKitabs.slice(start, start + KITAB_PER_PAGE);
+  }, [filteredHadistKitabs, safeKitabPage]);
 
   const filteredFolders = useMemo(() => {
     if (!qLower) return folders;
@@ -615,8 +652,8 @@ export default function BapPage() {
                   </div>
                 ) : (
                   <>
-                    {/* Kartu Khusus Al-Qur'an (Selalu paling atas) */}
-                    {showQuranCard && quranKitab && (
+                    {/* Kartu Khusus Al-Qur'an (Selalu paling atas di halaman 1) */}
+                    {showQuranCard && quranKitab && safeKitabPage === 1 && (
                       <Link
                         href="/bap/kitab/al-quran"
                         className="block group bg-gradient-to-br from-emerald-700 via-emerald-800 to-teal-900 text-white rounded-3xl p-6 shadow-md hover:shadow-xl transition-all relative overflow-hidden"
@@ -659,7 +696,7 @@ export default function BapPage() {
 
                     {/* Grid Kitab Hadits */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {filteredHadistKitabs.map((kitab) => {
+                      {paginatedHadistKitabs.map((kitab) => {
                         const isUnknown = kitab.slug === 'tidak-dikenal';
                         return (
                           <Link
@@ -714,6 +751,62 @@ export default function BapPage() {
                         );
                       })}
                     </div>
+
+                    {totalKitabPages > 1 && (
+                      <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl px-4 py-3 text-xs text-slate-500">
+                        <span>
+                          Menampilkan{' '}
+                          <strong className="text-slate-800">
+                            {(safeKitabPage - 1) * KITAB_PER_PAGE + 1}–
+                            {Math.min(safeKitabPage * KITAB_PER_PAGE, filteredHadistKitabs.length)}
+                          </strong>{' '}
+                          dari{' '}
+                          <strong className="text-slate-800">
+                            {filteredHadistKitabs.length}
+                          </strong>{' '}
+                          kitab hadits
+                        </span>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => handleSelectKitabPage(Math.max(1, safeKitabPage - 1))}
+                            disabled={safeKitabPage === 1}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition inline-flex items-center gap-1 font-semibold text-slate-700 cursor-pointer"
+                          >
+                            <ChevronLeft size={14} />
+                            <span>Prev</span>
+                          </button>
+
+                          {Array.from({ length: totalKitabPages }, (_, i) => i + 1).map((p) => (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => handleSelectKitabPage(p)}
+                              className={`w-8 h-8 rounded-lg text-xs font-bold transition cursor-pointer ${
+                                p === safeKitabPage
+                                  ? 'bg-emerald-700 text-white shadow-xs'
+                                  : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                              }`}
+                            >
+                              {p}
+                            </button>
+                          ))}
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSelectKitabPage(Math.min(totalKitabPages, safeKitabPage + 1))
+                            }
+                            disabled={safeKitabPage >= totalKitabPages}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition inline-flex items-center gap-1 font-semibold text-slate-700 cursor-pointer"
+                          >
+                            <span>Next</span>
+                            <ChevronRight size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {!showQuranCard && filteredHadistKitabs.length === 0 && (
                       <div className="text-center py-12 text-slate-500 text-sm">

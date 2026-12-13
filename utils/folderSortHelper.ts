@@ -66,16 +66,21 @@ export function resolveFolderSortMode(
  * Mengurutkan daftar brosur/notulensi secara natural (angka & alfabet rapi) sesuai mode pilihan admin.
  */
 export function sortBrosursByFolderMode<
-  T extends { judul?: string | null; tahun?: number | null }
+  T extends { judul?: string | null; tahun?: number | string | null }
 >(items: T[], mode: FolderSortMode): T[] {
   const copy = [...items];
   const collator = new Intl.Collator('id', { numeric: true, sensitivity: 'base' });
+  const parseYearNum = (val: number | string | null | undefined): number => {
+    if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+    const parsed = parseInt(String(val || '').trim(), 10);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
 
   copy.sort((a, b) => {
     const titleA = (a.judul || '').trim();
     const titleB = (b.judul || '').trim();
-    const yearA = typeof a.tahun === 'number' ? a.tahun : Number(a.tahun || 0);
-    const yearB = typeof b.tahun === 'number' ? b.tahun : Number(b.tahun || 0);
+    const yearA = parseYearNum(a.tahun);
+    const yearB = parseYearNum(b.tahun);
 
     if (mode === 'title_asc') {
       const cmp = collator.compare(titleA, titleB);
@@ -89,9 +94,9 @@ export function sortBrosursByFolderMode<
       return yearB - yearA;
     }
 
-    // Default: Tahun terbaru dahulu, lalu Judul A->Z
+    // Default: Tahun terbaru dahulu (Descending), lalu edisi/judul terbaru di atas (Descending)
     if (yearB !== yearA) return yearB - yearA;
-    return collator.compare(titleA, titleB);
+    return collator.compare(titleB, titleA);
   });
 
   return copy;

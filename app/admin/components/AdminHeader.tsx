@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { LogOut, ChevronDown, PanelLeft } from 'lucide-react';
 import { createClient } from '@/utils/supabase/client';
@@ -15,7 +15,7 @@ export default function AdminHeader({ email: initialEmail, role: initialRole = '
   const router = useRouter();
   const [email, setEmail] = useState(initialEmail || 'Admin');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   const handleToggleSidebar = () => {
     window.dispatchEvent(new CustomEvent('toggle_admin_sidebar_minimized'));
@@ -40,10 +40,13 @@ export default function AdminHeader({ email: initialEmail, role: initialRole = '
 
   const getPageTitle = (path: string) => {
     if (path === '/admin') return 'Dashboard';
+    if (path.startsWith('/admin/data-brosur/generate')) return 'Generator Ekstraksi Dalil';
     if (path.startsWith('/admin/data-brosur')) return 'Data Brosur';
     if (path.startsWith('/admin/data-quran')) return 'Data Quran';
-    if (path.startsWith('/admin/hadist-9-imam')) return 'Hadist 9 Imam';
-    if (path.startsWith('/admin/hadist')) return 'Hadist Brosur';
+    if (path.startsWith('/admin/hadist/kitab')) return 'Kitab & Sumber Hadist';
+    if (path.startsWith('/admin/hadist/kelompok')) return 'Kelompok Tema Hadist';
+    if (path.startsWith('/admin/hadist/sahabat')) return 'Sahabat / Perawi Hadist';
+    if (path.startsWith('/admin/hadist')) return 'Hadist Sumber Brosur';
     if (path.startsWith('/admin/kalender')) return 'Kalender';
     if (path.startsWith('/admin/notifikasi')) return 'Notifikasi';
     if (path.startsWith('/admin/akun')) return 'Akun';

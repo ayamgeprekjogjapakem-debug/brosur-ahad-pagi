@@ -15,7 +15,9 @@ export async function findBrosurBySlugAndYear(
   const slug = decodeURIComponent(rawSlug || '').trim();
   if (!slug) return null;
 
-  const parsedYear = yearParam && /^\d{4}$/.test(yearParam.trim()) ? parseInt(yearParam.trim(), 10) : null;
+  const decodedYear = yearParam ? decodeURIComponent(yearParam).trim() : '';
+  const parsedYear = decodedYear && /^\d{4}$/.test(decodedYear) ? parseInt(decodedYear, 10) : null;
+  const textCategoryWildcard = decodedYear && !parsedYear ? decodedYear.replace(/-/g, '%') : null;
   const underscoreSlug = slug.replace(/-/g, '_');
 
   // 1. Exact match pada slug atau id terlebih dahulu
@@ -41,7 +43,11 @@ export async function findBrosurBySlugAndYear(
   const runFilteredQuery = async (orFilters: string, withYear: boolean) => {
     if (!orFilters) return null;
     let q = supabase.from('brosur').select(selectFields);
-    if (withYear && parsedYear) q = q.eq('tahun', parsedYear);
+    if (withYear && parsedYear) {
+      q = q.eq('tahun', parsedYear);
+    } else if (withYear && textCategoryWildcard) {
+      q = q.ilike('tahun', `%${textCategoryWildcard}%`);
+    }
     const { data } = await q.or(orFilters).limit(1).maybeSingle();
     return data || null;
   };
@@ -56,7 +62,7 @@ export async function findBrosurBySlugAndYear(
       .filter(Boolean)
       .join(',');
 
-    if (parsedYear) {
+    if (parsedYear || textCategoryWildcard) {
       const specificYearMatch = await runFilteredQuery(specificOrFilters, true);
       if (specificYearMatch) return specificYearMatch;
     }
@@ -82,7 +88,7 @@ export async function findBrosurBySlugAndYear(
       .filter(Boolean)
       .join(',');
 
-    if (parsedYear) {
+    if (parsedYear || textCategoryWildcard) {
       const yearMatch = await runFilteredQuery(fallbackOrFilters, true);
       if (yearMatch) return yearMatch;
     }

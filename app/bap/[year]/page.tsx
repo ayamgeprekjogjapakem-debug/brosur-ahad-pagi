@@ -3,26 +3,40 @@ import Link from 'next/link';
 import { BookOpen, ArrowLeft, ScrollText, Calendar } from 'lucide-react';
 import { createClient } from '@/utils/supabase/server';
 import MainSidebar from '../../components/MainSidebar';
+import { buildBrosurSlug, buildCategorySlug } from '@/utils/slug';
 
 
 export async function generateMetadata({ params }: { params: Promise<{ year: string }> }) {
   const { year } = await params;
+  const decodedYear = decodeURIComponent(year);
+  const isNumericYear = /^\d{4}$/.test(decodedYear);
   return {
-    title: `Brosur MTA Tahun ${year} | Arsip Ahad Pagi`,
-    description: `Daftar lengkap Brosur Ahad Pagi MTA (Majlis Tafsir Al-Qur'an) terbitan tahun ${year}.`,
+    title: isNumericYear
+      ? `Brosur MTA Tahun ${decodedYear} | Arsip Ahad Pagi`
+      : `Brosur MTA Kategori ${decodedYear.replace(/-/g, ' ')} | Arsip Ahad Pagi`,
+    description: `Daftar lengkap Brosur Ahad Pagi MTA (Majlis Tafsir Al-Qur'an) kategori ${decodedYear.replace(/-/g, ' ')}.`,
   };
 }
 
 export default async function BrosurYearPage({ params }: { params: Promise<{ year: string }> }) {
   const { year } = await params;
+  const decodedYear = decodeURIComponent(year).trim();
+  const isNumericYear = /^\d{4}$/.test(decodedYear);
   const supabase = await createClient();
 
-  // Fetch brosurs for this specific year from Supabase
-  const { data: brosurs, error } = await supabase
+  // Fetch brosurs for this specific year or text category slug from Supabase
+  let query = supabase
     .from('brosur')
-    .select('id, judul, slug, tahun')
-    .eq('tahun', parseInt(year))
-    .order('judul', { ascending: false });
+    .select('id, judul, slug, tahun');
+
+  if (isNumericYear) {
+    query = query.eq('tahun', parseInt(decodedYear, 10));
+  } else {
+    const categoryWildcard = decodedYear.replace(/-/g, '%');
+    query = query.ilike('tahun', `%${categoryWildcard}%`);
+  }
+
+  const { data: brosurs, error } = await query.order('judul', { ascending: false });
 
   return (
     <div className="flex h-screen bg-[#fafaf9] font-sans selection:bg-emerald-200 overflow-hidden">
@@ -49,10 +63,14 @@ export default async function BrosurYearPage({ params }: { params: Promise<{ yea
                 <Calendar size={28} />
               </div>
               <h1 className="text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight text-center">
-                Brosur Tahun <span className="text-emerald-600">{year}</span>
+                {isNumericYear ? (
+                  <>Brosur Tahun <span className="text-emerald-600">{decodedYear}</span></>
+                ) : (
+                  <>Kategori <span className="text-emerald-600 capitalize">{decodedYear.replace(/-/g, ' ')}</span></>
+                )}
               </h1>
               <p className="text-slate-500 mt-3 text-base text-center max-w-md font-medium">
-                Ditemukan {brosurs?.length || 0} kajian Ahad Pagi pada tahun ini.
+                Ditemukan {brosurs?.length || 0} kajian Ahad Pagi pada {isNumericYear ? 'tahun' : 'kategori'} ini.
               </p>
             </div>
 
@@ -63,15 +81,12 @@ export default async function BrosurYearPage({ params }: { params: Promise<{ yea
             ) : brosurs && brosurs.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {brosurs.map((brosur) => {
-                  // Sempurnakan slug: buat slug bersih dari judul
-                  const cleanSlug = brosur.judul
-                    .toLowerCase()
-                    .replace(/[^a-z0-9]+/g, '-')
-                    .replace(/^-+|-+$/g, '');
+                  const cleanSlug = buildBrosurSlug(brosur.judul);
+                  const categorySlug = buildCategorySlug(brosur.tahun || decodedYear);
 
                   return (
                     <Link 
-                      href={`/bap/${brosur.tahun}/${cleanSlug}`} 
+                      href={`/bap/${categorySlug}/${cleanSlug}`} 
                       key={brosur.id}
                       className="group bg-white border border-slate-200 p-5 rounded-2xl hover:border-emerald-300 hover:shadow-md transition-all flex items-start gap-4"
                     >

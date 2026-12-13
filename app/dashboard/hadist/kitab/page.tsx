@@ -121,9 +121,14 @@ export default function ListKitabPage() {
         <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
             <div>
-              <div className="inline-flex items-center gap-1.5 text-emerald-600 text-xs font-bold mb-1">
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>Master Kitab Rujukan &amp; Al-Qur&apos;an</span>
+              <div className="flex flex-wrap items-center gap-2 mb-1">
+                <div className="inline-flex items-center gap-1.5 text-emerald-600 text-xs font-bold">
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Master Kitab Rujukan &amp; Al-Qur&apos;an</span>
+                </div>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  Total {loading ? '—' : kitabRows.length} Sumber Kitab Rujukan
+                </span>
               </div>
               <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
                 Koleksi Al-Qur&apos;an &amp; Kitab Hadits

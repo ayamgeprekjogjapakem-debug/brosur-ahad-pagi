@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import LiveClockText from '@/app/components/LiveClockText';
 import { 
   Calendar as CalendarIcon, Clock, MapPin, ChevronLeft, ChevronRight, 
   X, Globe, Settings2, Sparkles, RefreshCw, CheckCircle2, 
@@ -99,13 +100,6 @@ export default function AdminKalenderPage() {
     showHolidays: true
   });
 
-  // Waktu Live
-  const [now, setNow] = useState(new Date());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
   // Fetch Calendar
   const fetchCalendar = async (year: number, month: number, city: string, country: string, method: number, adjustment: number) => {
     setLoading(true);
@@ -201,16 +195,6 @@ export default function AdminKalenderPage() {
     { name: 'Makkah', tz: 'Asia/Riyadh' },
     { name: 'London', tz: 'Europe/London' },
   ];
-
-  const getTimeString = (tz: string) => {
-    try {
-      return new Intl.DateTimeFormat('id-ID', { 
-        timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit'
-      }).format(now).replace(/\./g, ':');
-    } catch {
-      return '--:--:--';
-    }
-  };
 
   // Generate Endpoint URL untuk Playground
   const generatedApiUrl = (() => {
@@ -327,7 +311,7 @@ export default function AdminKalenderPage() {
               <div key={tz.name} className="p-4 rounded-2xl bg-[#FAFAFA] flex flex-col justify-between">
                 <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">{tz.name}</span>
                 <div className="text-2xl font-bold text-zinc-900 tracking-tight font-mono my-1">
-                  {getTimeString(tz.tz)}
+                  <LiveClockText tz={tz.tz} />
                 </div>
                 <span className="text-[10px] text-zinc-400">Waktu Aktual Real-time</span>
               </div>

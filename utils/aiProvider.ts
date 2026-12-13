@@ -155,7 +155,7 @@ export function resolveOpenAiCompatibleTarget(
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${openRouterKey}`,
-        'HTTP-Referer': 'https://www.ulilalbab.fun',
+        'HTTP-Referer': 'https://pustaka.mta.or.id',
         'X-Title': appTitle,
       },
     };

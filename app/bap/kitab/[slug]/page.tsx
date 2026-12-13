@@ -24,6 +24,7 @@ import {
 import MainSidebar from '@/app/components/MainSidebar';
 import HeaderUserDropdown from '@/app/components/HeaderUserDropdown';
 import { buildBrosurPublicHref, getTemaStyle, slugifyTema } from '@/utils/temaSlugHelper';
+import { showSnackbar } from '@/utils/snackbar';
 
 export default function BapKitabDetailPage() {
   const params = useParams();
@@ -95,11 +96,21 @@ export default function BapKitabDetailPage() {
     try {
       await navigator.clipboard.writeText(finalText);
       setCopiedKey(itemKey);
+      showSnackbar({
+        title: 'Dalil Tersalin',
+        message: `${activeMode === 'all' ? 'Semuanya' : activeMode === 'arabic' ? 'Hanya Arabic' : 'Artinya Saja'} — Pustaka MTA`,
+        variant: 'success',
+        durationMs: 2500,
+      });
       setTimeout(() => {
         setCopiedKey((prev) => (prev === itemKey ? null : prev));
       }, 2000);
     } catch {
-      alert('Gagal menyalin ke clipboard.');
+      showSnackbar({
+        title: 'Gagal Menyalin',
+        message: 'Tidak dapat mengakses clipboard browser.',
+        variant: 'error',
+      });
     }
   };
 

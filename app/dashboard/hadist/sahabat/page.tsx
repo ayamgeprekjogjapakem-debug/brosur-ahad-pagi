@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import {
-  ChevronLeft, ChevronRight, Search, Users, UserCheck, Star, Loader2, X, BookOpen, RefreshCw, FileText
+  ChevronLeft, ChevronRight, Search, Users, UserCheck, Star, Loader2, X, BookOpen, RefreshCw, FileText, BarChart3, Award, Layers
 } from 'lucide-react';
 
 interface SahabatItem {
@@ -68,6 +68,25 @@ export default function SahabatPage() {
     safeModalPage * modalPerPage
   );
 
+  // Statistik untuk Card Informasi Grafis
+  const totalRiwayatMapped = sahabatList.reduce((sum, s) => sum + (s.riwayat || 0), 0);
+  const topSahabat = sahabatList[0] || null;
+  const top5List = sahabatList.slice(0, 5);
+  const top5Riwayat = top5List.reduce((sum, s) => sum + (s.riwayat || 0), 0);
+  const top5Percent = totalRiwayatMapped > 0 ? Math.round((top5Riwayat / totalRiwayatMapped) * 100) : 0;
+  const top8List = sahabatList.slice(0, 8);
+  const maxRiwayat = topSahabat?.riwayat || 1;
+  const barColors = [
+    'bg-blue-600',
+    'bg-indigo-600',
+    'bg-emerald-600',
+    'bg-teal-500',
+    'bg-sky-500',
+    'bg-violet-500',
+    'bg-amber-500',
+    'bg-rose-500',
+  ];
+
   return (
     <>
       <style dangerouslySetInnerHTML={{
@@ -105,6 +124,155 @@ export default function SahabatPage() {
             <span>Segarkan Data</span>
           </button>
         </div>
+
+        {/* Graphical Info Cards */}
+        {!loading && sahabatList.length > 0 && (
+          <div className="space-y-4">
+            {/* 4 KPI Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white p-5 rounded-2xl border border-slate-200/70 shadow-sm flex items-start justify-between">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Total Sahabat
+                  </span>
+                  <div className="text-2xl font-extrabold text-slate-900 mt-1">
+                    {sahabatList.length.toLocaleString('id-ID')}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">Tokoh perawi terdeteksi</p>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 shrink-0">
+                  <Users className="w-5 h-5" />
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-slate-200/70 shadow-sm flex items-start justify-between">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Riwayat Terpetakan
+                  </span>
+                  <div className="text-2xl font-extrabold text-slate-900 mt-1">
+                    {totalRiwayatMapped.toLocaleString('id-ID')}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Dari {totalHadist.toLocaleString('id-ID')} hadist brosur
+                  </p>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center text-emerald-600 shrink-0">
+                  <Layers className="w-5 h-5" />
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-slate-200/70 shadow-sm flex items-start justify-between">
+                <div className="min-w-0 pr-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Perawi Teratas (#1)
+                  </span>
+                  <div className="text-lg font-extrabold text-slate-900 mt-1 truncate">
+                    {topSahabat?.nama || '-'}
+                  </div>
+                  <p className="text-xs text-indigo-600 font-semibold mt-1">
+                    {topSahabat ? `${topSahabat.riwayat.toLocaleString('id-ID')} riwayat` : '-'}
+                  </p>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shrink-0">
+                  <Award className="w-5 h-5" />
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-slate-200/70 shadow-sm flex items-start justify-between">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Dominasi Top 5
+                  </span>
+                  <div className="text-2xl font-extrabold text-slate-900 mt-1">
+                    {top5Percent}%
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {top5Riwayat.toLocaleString('id-ID')} riwayat oleh 5 tokoh
+                  </p>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-100 flex items-center justify-center text-amber-600 shrink-0">
+                  <BarChart3 className="w-5 h-5" />
+                </div>
+              </div>
+            </div>
+
+            {/* Graphic Distribution Card */}
+            <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/70 shadow-sm space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 text-blue-600 text-xs font-bold">
+                    <BarChart3 className="w-4 h-4" />
+                    <span>Visualisasi Distribusi Periwayatan</span>
+                  </div>
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+                    Top {top8List.length} Sahabat dengan Riwayat Terbanyak
+                  </h2>
+                </div>
+                <div className="text-xs text-slate-500">
+                  Klik batang grafik untuk melihat daftar hadist tokoh terkait
+                </div>
+              </div>
+
+              {/* Stacked Proportion Bar (Top 5 vs Lainnya) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                  <span>Proporsi Top 5 Sahabat ({top5Percent}%)</span>
+                  <span>Sahabat Lainnya ({Math.max(0, 100 - top5Percent)}%)</span>
+                </div>
+                <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden flex">
+                  {top5List.map((s, idx) => {
+                    const segPct = totalRiwayatMapped > 0 ? (s.riwayat / totalRiwayatMapped) * 100 : 0;
+                    return (
+                      <div
+                        key={`${s.id}-${idx}`}
+                        style={{ width: `${segPct}%` }}
+                        title={`${s.nama}: ${s.riwayat.toLocaleString('id-ID')} riwayat (${segPct.toFixed(1)}%)`}
+                        className={`${barColors[idx % barColors.length]} h-full transition-all`}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Horizontal Bar Chart Top 8 */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3.5 pt-1">
+                {top8List.map((s, idx) => {
+                  const widthPct = Math.max(6, Math.round((s.riwayat / maxRiwayat) * 100));
+                  const sharePct =
+                    totalRiwayatMapped > 0 ? ((s.riwayat / totalRiwayatMapped) * 100).toFixed(1) : '0.0';
+                  return (
+                    <button
+                      key={`${s.id}-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setModalPage(1);
+                        setSelectedSahabat(s);
+                      }}
+                      className="text-left group cursor-pointer space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-800 group-hover:text-blue-700 transition truncate pr-2">
+                          {idx + 1}. {s.nama}
+                        </span>
+                        <span className="font-mono font-bold text-slate-600 shrink-0">
+                          {s.riwayat.toLocaleString('id-ID')}{' '}
+                          <span className="text-[10px] font-normal text-slate-400">({sharePct}%)</span>
+                        </span>
+                      </div>
+                      <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          style={{ width: `${widthPct}%` }}
+                          className={`h-full rounded-full ${barColors[idx % barColors.length]} group-hover:opacity-85 transition-all duration-300`}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Table Section */}
         <div className="bg-white rounded-2xl border border-slate-200/70 shadow-sm overflow-hidden">
@@ -149,7 +317,7 @@ export default function SahabatPage() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-600">
                   {paginatedSahabat.map((sahabat, index) => (
-                    <tr key={sahabat.id || index} className="hover:bg-slate-50/60 transition-colors group">
+                    <tr key={`${sahabat.id || 'sahabat'}-${startIndex + index}`} className="hover:bg-slate-50/60 transition-colors group">
                       <td className="py-4 px-6 align-middle text-center">
                         <div className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 font-bold text-sm text-blue-700 shadow-sm">
                           #{startIndex + index + 1}

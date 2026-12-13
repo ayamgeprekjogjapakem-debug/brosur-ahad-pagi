@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { createClient } from '@/utils/supabase/client';
 import {
   Loader2, ArrowLeft, Save, FolderArchive, Sparkles, Calendar, Type,
@@ -9,6 +9,7 @@ import {
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import RichTextEditor from '@/app/admin/components/RichTextEditor';
+import { buildBrosurSlug, buildCategorySlug, slugifyText, sortCategoriesAndYears } from '@/utils/slug';
 
 function stripHtmlToCleanText(html: string): string {
   return (html || '')
@@ -35,10 +36,10 @@ function CreateBrosurForm() {
 
   const [folders, setFolders] = useState<any[]>([]);
   const [foldersLoading, setFoldersLoading] = useState(true);
-  const [availableYears, setAvailableYears] = useState<number[]>(() => {
-    const list: number[] = [];
+  const [availableYears, setAvailableYears] = useState<string[]>(() => {
+    const list: string[] = [];
     for (let y = currentYear + 1; y >= 1995; y--) {
-      list.push(y);
+      list.push(String(y));
     }
     return list;
   });
@@ -53,7 +54,7 @@ function CreateBrosurForm() {
   const [savingFolder, setSavingFolder] = useState(false);
 
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const searchParams = useSearchParams();
   const pdfFile = searchParams?.get('pdf');
   const qTahun = searchParams?.get('tahun');
@@ -118,11 +119,11 @@ function CreateBrosurForm() {
         allYears.add(nowYear);
         allYears.add(nowYear + 1);
 
-        if (qTahun && /^\d{4}$/.test(qTahun)) {
-          allYears.add(parseInt(qTahun, 10));
+        if (qTahun) {
+          allYears.add(qTahun.trim() as any);
         }
 
-        const sorted = Array.from(allYears).sort((a, b) => b - a);
+        const sorted = sortCategoriesAndYears(Array.from(allYears).map(String));
         setAvailableYears(sorted);
       } catch (err) {
         console.error('Error fetching years in new form:', err);
@@ -166,8 +167,7 @@ function CreateBrosurForm() {
       const parsedJudul = baseName.replace(/[-_]/g, ' ');
       setJudul(parsedJudul);
 
-      const cleanJudul = parsedJudul.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
-      setSlug(`BAP-(Brosur-Ahad-Pagi)-${initialTahun}-${cleanJudul}`);
+      setSlug(buildBrosurSlug(parsedJudul));
 
       setParsingLoading(true);
       const parsePdf = async () => {
@@ -227,20 +227,13 @@ function CreateBrosurForm() {
     setJudul(val);
 
     if (!isSlugManuallyEdited) {
-      const cleanJudul = val.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
-      const y = tahun || new Date().getFullYear().toString();
-      setSlug(`BAP-(Brosur-Ahad-Pagi)-${y}-${cleanJudul}`);
+      setSlug(buildBrosurSlug(val));
     }
   };
 
   const handleTahunChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const val = e.target.value;
     setTahun(val);
-
-    if (!isSlugManuallyEdited && judul) {
-      const cleanJudul = judul.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
-      setSlug(`BAP-(Brosur-Ahad-Pagi)-${val}-${cleanJudul}`);
-    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -269,18 +262,24 @@ function CreateBrosurForm() {
     const id = `manual_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     const cleanText = stripHtmlToCleanText(konten);
 
+    const tahunValue = /^\d+$/.test(tahun.trim()) ? parseInt(tahun.trim(), 10) : tahun.trim();
+    const normalizedSlug = slugifyText(slug.trim()) || buildBrosurSlug(judul);
+
     const { error } = await supabase.from('brosur').insert({
       id,
       judul: judul.trim(),
-      tahun: parseInt(tahun, 10),
-      slug: slug.trim(),
+      tahun: tahunValue,
+      slug: normalizedSlug,
       konten: konten.trim(),
       teks_bersih: cleanText || null,
       folder_id: folderId,
     });
 
     if (error) {
-      setErrorMsg(`Gagal menyimpan brosur: ${error.message}`);
+      const extraHint = error.message?.includes('invalid input syntax for type integer')
+        ? ' (Kolom brosur.tahun di Supabase masih bertipe integer; jalankan: ALTER TABLE brosur ALTER COLUMN tahun TYPE text USING tahun::text;)'
+        : '';
+      setErrorMsg(`Gagal menyimpan brosur: ${error.message}${extraHint}`);
       setLoading(false);
     } else {
       let notifWarning = '';
@@ -292,7 +291,7 @@ function CreateBrosurForm() {
             body: JSON.stringify({
               targetType: 'topic',
               target: 'brosur_baru',
-              title: `📖 Brosur Baru: ${judul.trim()}`,
+              title: `Brosur Baru: ${judul.trim()}`,
               body: `Telah terbit edisi tahun ${tahun}. Ketuk untuk membaca materi brosur.`,
               screen: 'detail_brosur',
               slug: slug.trim(),
@@ -525,11 +524,11 @@ function CreateBrosurForm() {
               setSlug(e.target.value);
               setIsSlugManuallyEdited(true);
             }}
-            placeholder="BAP-(Brosur-Ahad-Pagi)-2026-judul-brosur"
+            placeholder="contoh-judul-brosur-bersih"
             className="w-full bg-[#FAFAFA] border border-zinc-200/80 rounded-xl px-3.5 py-2.5 text-xs text-zinc-800 font-mono outline-none focus:bg-white focus:border-emerald-500 transition"
           />
           <p className="text-[11px] text-zinc-400">
-            Format standar tautan: <code className="bg-zinc-100 px-1 py-0.5 rounded text-zinc-600">/bap/{tahun || 'tahun'}/{slug || 'slug'}</code>
+            Format standar tautan: <code className="bg-zinc-100 px-1 py-0.5 rounded text-zinc-600">/bap/{buildCategorySlug(tahun) || 'kategori-tahun'}/{slug || 'slug'}</code>
           </p>
         </div>
 

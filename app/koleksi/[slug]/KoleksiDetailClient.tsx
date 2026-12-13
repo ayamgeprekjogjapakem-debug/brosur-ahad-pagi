@@ -46,8 +46,8 @@ export default function KoleksiDetailClient({
     const yearsSet = new Set<number>();
 
     initialBrosurList.forEach((b) => {
-      const y = b.tahun;
-      if (y) {
+      const y = typeof b.tahun === 'number' ? b.tahun : parseInt(String(b.tahun || ''), 10);
+      if (Number.isFinite(y) && y > 0) {
         yearsSet.add(y);
         counts[y] = (counts[y] || 0) + 1;
       }

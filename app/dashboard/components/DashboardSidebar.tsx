@@ -8,7 +8,7 @@ import {
   BookOpen, Upload, LogOut, Loader2, FileStack, Settings, 
   UserCog, Database, MessageSquare, Activity, ShieldBan,
   ChevronLeft, ChevronRight, BookMarked, Sparkles, Key, Bot, Settings2, Search, Calendar, BellRing, Megaphone,
-  FileText, PanelLeftClose, PanelLeftOpen
+  FileText, PanelLeftClose, PanelLeftOpen, Layers, Users, Library
 } from 'lucide-react';
 import { createClient } from '@/utils/supabase/client';
 
@@ -95,13 +95,22 @@ export default function DashboardSidebar() {
         { name: 'Arsip Brosur', href: '/dashboard/arsip', icon: FileStack },
         { name: 'Data Brosur', href: '/dashboard/data', icon: Database },
         { name: 'Analisis Pencarian', href: '/dashboard/search-analyzer', icon: Search },
-        { name: 'Hadist Sumber Brosur', href: '/dashboard/hadist', icon: BookMarked },
-        { name: 'Hadist 9 Imam', href: '/dashboard/hadist9imam', icon: BookMarked },
-        { name: 'Hadist dari API', href: '/dashboard/hadist-api', icon: BookOpen },
         { name: 'Data Quran', href: '/dashboard/quran', icon: BookOpen },
         { name: 'Pengumuman & Warta', href: '/dashboard/pengumuman', icon: Megaphone },
         { name: 'Kotak Masukan', href: '/dashboard/masukan', icon: MessageSquare },
         { name: 'Kalender', href: '/dashboard/kalender', icon: Calendar },
+      ],
+    },
+    {
+      label: 'HADITS & DALIL',
+      items: [
+        { name: 'Hadist Sumber Brosur', href: '/dashboard/hadist', icon: BookMarked, exactSubPaths: ['/dashboard/hadist/analisis', '/dashboard/hadist/brosur', '/dashboard/hadist/rijal'] },
+        { name: 'Generator Ekstraksi', href: '/dashboard/hadist/generate', icon: Sparkles },
+        { name: 'Kitab & Sumber', href: '/dashboard/hadist/kitab', icon: Library },
+        { name: 'Kelompok Tema', href: '/dashboard/hadist/kelompok', icon: Layers },
+        { name: 'Sahabat / Perawi', href: '/dashboard/hadist/sahabat', icon: Users },
+        { name: 'Hadist 9 Imam', href: '/dashboard/hadist9imam', icon: BookMarked },
+        { name: 'Hadist dari API', href: '/dashboard/hadist-api', icon: BookOpen },
       ],
     },
     {
@@ -198,16 +207,21 @@ export default function DashboardSidebar() {
               groupIdx > 0 && <div className="my-2 border-t border-slate-100" />
             )}
             <div className="space-y-0.5">
-              {group.items.map((item) => {
+              {group.items.map((item: any) => {
                 const isActive =
                   item.href === '/dashboard'
                     ? pathname === '/dashboard'
+                    : item.href === '/dashboard/hadist'
+                    ? pathname === '/dashboard/hadist' ||
+                      (Array.isArray(item.exactSubPaths) &&
+                        item.exactSubPaths.some((p: string) => pathname === p || pathname.startsWith(`${p}/`)))
                     : pathname === item.href || pathname.startsWith(`${item.href}/`);
                 const Icon = item.icon;
                 return (
                   <Link 
                     key={item.name} 
                     href={item.href}
+                    prefetch={false}
                     title={isMinimized ? item.name : undefined}
                     className={`w-full flex items-center ${
                       isMinimized ? 'justify-center px-0 py-2' : 'gap-2.5 px-2.5 py-1.5'

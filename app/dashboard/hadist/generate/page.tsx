@@ -1,9 +1,12 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { computeContentHash } from '@/utils/contentHash';
 import { sendHadistSyncPushNotification } from '@/utils/hadistPushNotif';
+import { showSnackbar } from '@/utils/snackbar';
 import {
   Sparkles, BookOpen, Search, Loader2, Save, X, Eye, ChevronLeft, ChevronRight, Edit3, Check,
   CheckCircle, Cpu, Database, RefreshCw, AlertCircle, Clock, Square, Table2, FileText, Bell
@@ -39,6 +42,10 @@ const estimateGenerateDurationMs = (
 };
 
 export default function GenerateSQLPage() {
+  const pathname = usePathname();
+  const baseGeneratePath = pathname?.startsWith('/admin/data-brosur/generate')
+    ? '/admin/data-brosur/generate'
+    : '/dashboard/hadist/generate';
   const [brosurs, setBrosurs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [brosurSearch, setBrosurSearch] = useState('');
@@ -67,6 +74,9 @@ export default function GenerateSQLPage() {
   const [draftHadists, setDraftHadists] = useState<any[]>([]);
   const [filterDraftRawi, setFilterDraftRawi] = useState<string>('Semua');
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [editingBrosurId, setEditingBrosurId] = useState<string | null>(null);
+  const [editingBrosurTitle, setEditingBrosurTitle] = useState<string>('');
+  const [savingBrosurTitle, setSavingBrosurTitle] = useState<boolean>(false);
   const [isViewingDatabase, setIsViewingDatabase] = useState(false);
 
   // Opsi Generator: DeepSeek AI vs Regex Lokal
@@ -78,6 +88,55 @@ export default function GenerateSQLPage() {
     message: string;
   } | null>(null);
   const [targetStatus, setTargetStatus] = useState<'terverifikasi' | 'mentah'>('terverifikasi');
+  const [settingsHydrated, setSettingsHydrated] = useState(false);
+  const settingsChangedOnceRef = useRef(false);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('hadist_generate_settings_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.generatorEngine === 'deepseek' || parsed.generatorEngine === 'regex') {
+          setGeneratorEngine(parsed.generatorEngine);
+        }
+        if (typeof parsed.autoSaveToDb === 'boolean') setAutoSaveToDb(parsed.autoSaveToDb);
+        if (typeof parsed.notifyFlutterUsers === 'boolean') setNotifyFlutterUsers(parsed.notifyFlutterUsers);
+        if (parsed.targetStatus === 'terverifikasi' || parsed.targetStatus === 'mentah') {
+          setTargetStatus(parsed.targetStatus);
+        }
+        if (typeof parsed.itemsPerPage === 'number' && parsed.itemsPerPage > 0) {
+          setItemsPerPage(parsed.itemsPerPage);
+        }
+      }
+    } catch {}
+    setSettingsHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!settingsHydrated) return;
+    try {
+      localStorage.setItem(
+        'hadist_generate_settings_v1',
+        JSON.stringify({
+          generatorEngine,
+          autoSaveToDb,
+          notifyFlutterUsers,
+          targetStatus,
+          itemsPerPage,
+        })
+      );
+      if (settingsChangedOnceRef.current) {
+        showSnackbar({
+          title: 'Pengaturan Tersimpan',
+          message: `${generatorEngine === 'deepseek' ? 'DeepSeek AI' : 'Regex Lokal'} • ${autoSaveToDb ? 'Auto-Simpan DB' : 'Mode Draft'} • Status: ${targetStatus === 'terverifikasi' ? 'Terverifikasi' : 'Mentah'}`,
+          variant: 'info',
+          durationMs: 2500,
+        });
+      } else {
+        settingsChangedOnceRef.current = true;
+      }
+    } catch {}
+  }, [settingsHydrated, generatorEngine, autoSaveToDb, notifyFlutterUsers, targetStatus, itemsPerPage]);
   const [processPhase, setProcessPhase] = useState<'idle' | 'analyzing' | 'saving'>('idle');
   const [currentProcessLabel, setCurrentProcessLabel] = useState<string>('');
   const [filterExtractStatus, setFilterExtractStatus] = useState<'all' | 'belum' | 'berubah' | 'sudah'>('all');
@@ -435,18 +494,49 @@ export default function GenerateSQLPage() {
 
         const data = await res.json();
         if (!res.ok) {
-          alert(`Gagal mengekstrak dengan DeepSeek: ${data.error || 'Terjadi kesalahan'}`);
+          showSnackbar({
+            title: 'Gagal Ekstrak DeepSeek',
+            message: data.error || 'Terjadi kesalahan saat memanggil AI.',
+            variant: 'error',
+          });
         } else {
           const items = data.items || [];
           if (data.skipped) {
             setIsViewingDatabase(true);
+            showSnackbar({
+              title: 'Brosur Sudah Sinkron',
+              message: `"${brosur.judul}" tidak berubah sejak ekstraksi terakhir.`,
+              variant: 'info',
+            });
           } else if (autoSaveToDb && items.length > 0) {
             setProcessPhase('saving');
             setCurrentProcessLabel(`Berhasil menyimpan ${data.savedCount || items.length} dalil ke database...`);
+            fetchBrosurs();
+            if (data.partial) {
+              showSnackbar({
+                title: `Tersimpan Parsial (${data.savedCount || items.length} Dalil)`,
+                message: `${data.failed_batches || 1} bagian gagal (${data.partial_error || 'token/koneksi'}), namun hasil yang berhasil tetap disimpan.`,
+                variant: 'warning',
+              });
+            } else {
+              showSnackbar({
+                title: 'Ekstraksi AI Berhasil Disimpan',
+                message: `${data.savedCount || items.length} dalil dari "${brosur.judul}" tersimpan ke database.`,
+                variant: 'success',
+              });
+            }
             await new Promise(r => setTimeout(r, 300));
             fetchBrosurs();
             setIsViewingDatabase(true);
             await sendHadistUpdatePushNotification(1, data.savedCount || items.length, brosur.judul);
+          } else if (items.length === 0) {
+            showSnackbar({
+              title: 'Tidak Ada Dalil Ditemukan',
+              message:
+                data.message ||
+                `Tidak ditemukan indikasi dalil Al-Qur'an/Hadits pada "${brosur.judul}".`,
+              variant: 'warning',
+            });
           }
           setDraftHadists(items);
           setMassProgress({ current: 1, total: 1 });
@@ -541,6 +631,11 @@ export default function GenerateSQLPage() {
       let totalSavedBrosurs = 0;
       let totalSavedDalils = 0;
       let failedErrors: string[] = [];
+      const zeroReasons: string[] = [];
+      let quotaStoppedReason: string | null = null;
+
+      const isQuotaError = (msg: string) =>
+        /exceededbudget|over budget|budget|quota|402|422|insufficient|saldo/i.test(msg || '');
 
       const processOne = async (brosur: any) => {
         for (let attempt = 1; attempt <= 2; attempt++) {
@@ -572,11 +667,28 @@ export default function GenerateSQLPage() {
                   setCurrentProcessLabel(`Tersimpan ${data.items.length} dalil dari "${brosur.judul}"`);
                 }
                 setDraftHadists(prev => [...prev, ...data.items]);
+              } else if (!data.skipped) {
+                zeroReasons.push(
+                  `${brosur.judul || brosur.id}: ${data.message || 'Tidak ditemukan indikasi dalil Al-Qur\'an/Hadits.'}`
+                );
+              }
+              if (data.partial && data.partial_error) {
+                failedErrors.push(`${brosur.judul || brosur.id} (parsial tersimpan): ${data.partial_error}`);
+                if (isQuotaError(data.partial_error)) {
+                  quotaStoppedReason = data.partial_error;
+                  cancelMassRef.current = true;
+                }
               }
               return;
             }
+            const errMsg = data?.error || `HTTP ${res.status}`;
+            if (isQuotaError(errMsg)) {
+              quotaStoppedReason = errMsg;
+              failedErrors.push(`${brosur.judul || brosur.id}: ${errMsg}`);
+              cancelMassRef.current = true;
+              return;
+            }
             if (attempt === 2) {
-              const errMsg = data?.error || `HTTP ${res.status}`;
               console.warn('Mass DeepSeek failed on', brosur.id, errMsg);
               failedErrors.push(`${brosur.judul || brosur.id}: ${errMsg}`);
             }
@@ -621,24 +733,43 @@ export default function GenerateSQLPage() {
       setRunStartedAt(null);
       setProcessPhase('idle');
       setCurrentProcessLabel('');
-      if (failedErrors.length > 0) {
+      if (quotaStoppedReason) {
         alert(
-          `${failedErrors.length} brosur gagal digenerate dengan DeepSeek:\n\n` +
-            failedErrors.slice(0, 5).join('\n') +
-            (failedErrors.length > 5 ? `\n...dan ${failedErrors.length - 5} lainnya.` : '')
+          `Proses dihentikan karena kuota/token AI habis (${quotaStoppedReason}).\n\n` +
+            `Data yang sudah berhasil diekstrak (${totalSavedDalils} dalil dari ${totalSavedBrosurs} brosur) TETAP TERSIMPAN ke database.`
         );
+      } else if (failedErrors.length > 0) {
+        alert(
+          `${failedErrors.length} brosur gagal / parsial saat digenerate:\n\n` +
+            failedErrors.slice(0, 5).join('\n') +
+            (failedErrors.length > 5 ? `\n...dan ${failedErrors.length - 5} lainnya.` : '') +
+            (totalSavedDalils > 0 ? `\n\n(${totalSavedDalils} dalil dari ${totalSavedBrosurs} brosur yang berhasil tetap tersimpan.)` : '')
+        );
+      } else if (totalSavedDalils === 0 && !cancelMassRef.current) {
+        showSnackbar({
+          title: 'Tidak Ada Dalil yang Dapat Diekstrak',
+          message:
+            zeroReasons[0] ||
+            'Tidak ditemukan indikasi dalil Al-Qur\'an atau Hadits (kemungkinan berisi kaidah/catatan umum atau teks kosong).',
+          variant: 'warning',
+        });
       }
       return;
     }
 
     setProcessPhase('analyzing');
     let regexProcessed = 0;
+    let emptyTeksCount = 0;
+    let totalRegexExtracted = 0;
     for (let i = 0; i < toProcess.length; i++) {
       if (cancelMassRef.current) break;
       const brosur = toProcess[i];
       setCurrentProcessLabel(`[${i + 1}/${toProcess.length}] Mengekstrak: ${brosur.judul}`);
       await new Promise(resolve => setTimeout(resolve, 10));
-      const extracted = extractHadistFromText(brosur.teks_bersih || '', brosur.id);
+      const cleanTxt = (brosur.teks_bersih || '').trim();
+      if (!cleanTxt) emptyTeksCount++;
+      const extracted = extractHadistFromText(cleanTxt, brosur.id);
+      totalRegexExtracted += extracted.length;
       setDraftHadists(prev => [...prev, ...extracted]);
       regexProcessed++;
       setMassProgress({ current: i + 1, total: toProcess.length });
@@ -655,6 +786,16 @@ export default function GenerateSQLPage() {
     setRunStartedAt(null);
     setProcessPhase('idle');
     setCurrentProcessLabel('');
+    if (!cancelMassRef.current && totalRegexExtracted === 0) {
+      showSnackbar({
+        title: '0 Dalil Ditemukan (Regex Lokal)',
+        message:
+          emptyTeksCount > 0
+            ? `${emptyTeksCount} dari ${regexProcessed} brosur memiliki teks_bersih kosong. Coba gunakan DeepSeek AI agar membaca konten HTML langsung.`
+            : 'Tidak ditemukan pola dalil standar (QS./HR.) pada teks brosur tersebut.',
+        variant: 'warning',
+      });
+    }
   };
 
   const handleStopMassGenerate = () => {
@@ -695,6 +836,47 @@ export default function GenerateSQLPage() {
       setGenerating(false);
       setProcessPhase('idle');
       setCurrentProcessLabel('');
+    }
+  };
+
+  const handleSaveBrosurTitle = async (brosurId: string) => {
+    const trimmed = editingBrosurTitle.trim();
+    if (!trimmed) return;
+    setSavingBrosurTitle(true);
+    try {
+      const res = await fetch('/api/brosur/rename', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: brosurId, judul: trimmed }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) throw new Error(json?.error || 'Gagal menyimpan judul');
+
+      setBrosurs((prev) =>
+        prev.map((b) => (b.id === brosurId ? { ...b, judul: trimmed } : b))
+      );
+      setEditingBrosurId(null);
+      showSnackbar({
+        title: 'Judul Brosur Diperbarui',
+        message: `Judul berhasil diubah menjadi "${trimmed}".`,
+        variant: 'success',
+      });
+      if (notifyFlutterUsers) {
+        await sendHadistSyncPushNotification({
+          kind: 'adjust',
+          itemCount: 1,
+          brosurCount: 1,
+          sampleTitle: trimmed,
+        });
+      }
+    } catch (err: any) {
+      showSnackbar({
+        title: 'Gagal Mengubah Judul',
+        message: err?.message || 'Terjadi kesalahan saat menyimpan judul.',
+        variant: 'error',
+      });
+    } finally {
+      setSavingBrosurTitle(false);
     }
   };
 
@@ -1483,7 +1665,59 @@ export default function GenerateSQLPage() {
                               {bro.tahun}
                             </td>
                             <td className="py-3 px-3">
-                              <p className="font-bold text-slate-900 line-clamp-1">{bro.judul}</p>
+                              {editingBrosurId === bro.id ? (
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={editingBrosurTitle}
+                                    onChange={(e) => setEditingBrosurTitle(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') handleSaveBrosurTitle(bro.id);
+                                      if (e.key === 'Escape') setEditingBrosurId(null);
+                                    }}
+                                    className="flex-1 min-w-[180px] px-2.5 py-1 text-xs font-semibold bg-white border border-emerald-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                                    autoFocus
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveBrosurTitle(bro.id)}
+                                    disabled={savingBrosurTitle}
+                                    className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                                    title="Simpan Judul"
+                                  >
+                                    {savingBrosurTitle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingBrosurId(null)}
+                                    className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                                    title="Batal"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5 group">
+                                  <Link
+                                    href={`${baseGeneratePath}/${encodeURIComponent(bro.id)}`}
+                                    prefetch={false}
+                                    className="font-bold text-slate-900 hover:text-emerald-700 hover:underline line-clamp-1"
+                                  >
+                                    {bro.judul}
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBrosurId(bro.id);
+                                      setEditingBrosurTitle(bro.judul || '');
+                                    }}
+                                    className="opacity-0 group-hover:opacity-100 p-1 rounded text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 transition cursor-pointer shrink-0"
+                                    title="Edit Judul Brosur"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              )}
                               <p className="text-[11px] text-slate-400 md:hidden mt-0.5">
                                 {bro.folders?.name || 'Koleksi'}
                               </p>
@@ -1524,15 +1758,15 @@ export default function GenerateSQLPage() {
                               <div className="inline-flex items-center justify-end gap-1.5">
                                 {bro.extractStatus === 'synced' ? (
                                   <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAutoGenerateFromBrosur(bro, false)}
-                                      disabled={generating}
-                                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-50 transition inline-flex items-center gap-1 cursor-pointer"
+                                    <Link
+                                      href={`${baseGeneratePath}/${encodeURIComponent(bro.id)}`}
+                                      prefetch={false}
+                                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 hover:text-emerald-700 transition inline-flex items-center gap-1"
+                                      title="Buka halaman detail brosur & dalil"
                                     >
                                       <Eye className="w-3.5 h-3.5" />
                                       Lihat
-                                    </button>
+                                    </Link>
                                     <button
                                       type="button"
                                       onClick={() => handleAutoGenerateFromBrosur(bro, true)}

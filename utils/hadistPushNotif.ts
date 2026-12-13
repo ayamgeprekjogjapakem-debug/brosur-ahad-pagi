@@ -1,3 +1,5 @@
+import { mapErrorToAdminFeedback } from '@/utils/friendlyError';
+
 export type HadistSyncChangeKind = 'extract' | 'adjust' | 'delete';
 
 export interface HadistPushNotifResult {
@@ -22,17 +24,17 @@ export async function sendHadistSyncPushNotification(
 ): Promise<HadistPushNotifResult> {
   const { kind, itemCount, brosurCount = 0, sampleTitle, kitabName } = opts;
 
-  let title = '📚 Pembaruan Dalil & Hadits Tersedia';
+  let title = 'Pembaruan Dalil & Hadits Tersedia';
   let body = `${itemCount} data dalil diperbarui. Ketuk untuk menyinkronkan database offline.`;
 
   if (kind === 'extract') {
-    title = '📚 Pembaruan Dalil & Hadits Tersedia';
+    title = 'Pembaruan Dalil & Hadits Tersedia';
     body =
       brosurCount === 1 && sampleTitle
         ? `${itemCount} dalil dari "${sampleTitle}" telah diekstrak. Ketuk untuk mengunduh pembaruan offline.`
         : `${itemCount} dalil baru dari ${brosurCount || 1} brosur siap diunduh untuk mode offline.`;
   } else if (kind === 'adjust') {
-    title = '🔄 Penyesuaian Data Dalil & Kitab';
+    title = 'Penyesuaian Data Dalil & Kitab';
     if (sampleTitle) {
       body = `Penyesuaian ulang ${itemCount} dalil dari "${sampleTitle}" selesai. Ketuk untuk perbarui data offline.`;
     } else if (kitabName) {
@@ -41,7 +43,7 @@ export async function sendHadistSyncPushNotification(
       body = `${itemCount} data dalil telah disesuaikan ulang. Ketuk untuk perbarui database offline.`;
     }
   } else if (kind === 'delete') {
-    title = '🗑️ Pembersihan & Pembaruan Dalil';
+    title = 'Pembersihan & Pembaruan Dalil';
     body = `${itemCount} data dalil dihapus/dibersihkan di server. Ketuk untuk sinkronkan database offline.`;
   }
 
@@ -67,16 +69,18 @@ export async function sendHadistSyncPushNotification(
 
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.success) {
+      const fb = mapErrorToAdminFeedback(json?.error || res.status, 'Notifikasi Unduhan Flutter');
       return {
         status: 'failed',
-        message: `Push notifikasi unduhan Flutter gagal dikirim: ${json?.error || `HTTP ${res.status}`}`,
+        message: `${fb.userMessage} ${json?.adminNote || fb.adminNote}`,
       };
     }
 
     if (json?.mode === 'simulated') {
+      const fb = mapErrorToAdminFeedback('simulated');
       return {
         status: 'simulated',
-        message: `Notif pembaruan (${kind}, ${itemCount} item) berstatus SIMULASI (kredensial Firebase Service Account belum aktif).`,
+        message: `Notif pembaruan (${kind}, ${itemCount} item) berstatus simulasi. ${fb.adminNote}`,
       };
     }
 
@@ -85,9 +89,10 @@ export async function sendHadistSyncPushNotification(
       message: `Push notifikasi pembaruan terkirim ke perangkat Flutter (topik hadits_update • ${itemCount} item).`,
     };
   } catch (err: any) {
+    const fb = mapErrorToAdminFeedback(err, 'Notifikasi Unduhan Flutter');
     return {
       status: 'failed',
-      message: `Gagal menghubungi API notifikasi FCM: ${err?.message || err}`,
+      message: `${fb.userMessage} ${fb.adminNote}`,
     };
   }
 }

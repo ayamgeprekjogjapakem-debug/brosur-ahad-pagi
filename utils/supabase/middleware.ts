@@ -3,8 +3,15 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { getHomePathForRole, isMasterSuperAdminEmail, normalizeRole } from '@/utils/authRoles';
 
 export async function updateSession(request: NextRequest) {
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.delete('x-verified-user-email');
+  requestHeaders.delete('x-verified-user-role');
+  requestHeaders.delete('x-verified-user-active');
+
   let supabaseResponse = NextResponse.next({
-    request,
+    request: {
+      headers: requestHeaders,
+    },
   });
 
   const pathname = request.nextUrl.pathname;
@@ -27,7 +34,9 @@ export async function updateSession(request: NextRequest) {
       setAll(cookiesToSet) {
         cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
         supabaseResponse = NextResponse.next({
-          request,
+          request: {
+            headers: requestHeaders,
+          },
         });
         cookiesToSet.forEach(({ name, value, options }) =>
           supabaseResponse.cookies.set(name, value, options)
@@ -36,14 +45,18 @@ export async function updateSession(request: NextRequest) {
     },
   });
 
-  // Refresh auth token & cek sesi user
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
   const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
   const isLoginRoute = pathname === '/login';
+
+  // Jalankan auth round-trip hanya pada rute terproteksi (/dashboard, /admin) & /login
+  let user = null;
+  if (isDashboardRoute || isAdminRoute || isLoginRoute) {
+    const {
+      data: { user: fetchedUser },
+    } = await supabase.auth.getUser();
+    user = fetchedUser;
+  }
 
   if ((isDashboardRoute || isAdminRoute) && !user) {
     const loginUrl = request.nextUrl.clone();
@@ -115,6 +128,19 @@ export async function updateSession(request: NextRequest) {
         return NextResponse.redirect(targetUrl);
       }
     }
+
+    // Teruskan identitas terverifikasi ke Server Layout agar tidak query ulang
+    requestHeaders.set('x-verified-user-email', user.email || '');
+    requestHeaders.set('x-verified-user-role', role);
+    requestHeaders.set('x-verified-user-active', isActive ? 'true' : 'false');
+
+    const existingCookies = supabaseResponse.cookies.getAll();
+    supabaseResponse = NextResponse.next({
+      request: {
+        headers: requestHeaders,
+      },
+    });
+    existingCookies.forEach((c) => supabaseResponse.cookies.set(c));
   }
 
   return supabaseResponse;

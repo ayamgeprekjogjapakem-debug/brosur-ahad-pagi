@@ -40,8 +40,11 @@
   font-family: var(--font-amiri), 'Amiri', serif !important;
   font-size: var(--arabic-font-size, 32px) !important;
   line-height: 2.5 !important;
-  display: inline-block;
+}
+
+.reader-content .arabic {
   direction: rtl;
+  unicode-bidi: isolate;
 }
 
 @media print {

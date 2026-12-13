@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, use } from 'react';
+import React, { useEffect, useMemo, useState, use } from 'react';
 import { createClient } from '@/utils/supabase/client';
 import { Loader2, ArrowLeft, Save, FolderArchive, Code2, Eye } from 'lucide-react';
 import Link from 'next/link';
@@ -23,7 +23,7 @@ export default function EditBrosurPage({ params }: { params: Promise<{ id: strin
   const [activeTab, setActiveTab] = useState<'editor' | 'view'>('editor');
   
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   useEffect(() => {
     const fetchData = async () => {

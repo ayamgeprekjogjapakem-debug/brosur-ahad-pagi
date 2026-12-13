@@ -575,13 +575,28 @@ ATURAN KETAT:
       return { parsedItems, batchPromptTokens, batchCompletionTokens };
     };
 
-    let batchResults: Array<{ parsedItems: any[]; batchPromptTokens: number; batchCompletionTokens: number }>;
-    try {
-      batchResults = await Promise.all(batches.map((batch, bIdx) => processBatch(batch, bIdx)));
-    } catch (batchErr: any) {
+    const settledBatches = await Promise.allSettled(
+      batches.map((batch, bIdx) => processBatch(batch, bIdx))
+    );
+
+    const batchResults: Array<{ parsedItems: any[]; batchPromptTokens: number; batchCompletionTokens: number }> = [];
+    const failedBatchErrors: string[] = [];
+    let firstErrorStatus = 502;
+
+    for (const s of settledBatches) {
+      if (s.status === 'fulfilled') {
+        batchResults.push(s.value);
+      } else {
+        const reason: any = s.reason;
+        if (firstErrorStatus === 502 && reason?.status) firstErrorStatus = reason.status;
+        failedBatchErrors.push(reason?.message || String(reason || 'Batch gagal'));
+      }
+    }
+
+    if (batchResults.length === 0) {
       return NextResponse.json(
-        { error: batchErr?.message || 'Gagal memproses batch ekstraksi AI.' },
-        { status: batchErr?.status || 502 }
+        { error: failedBatchErrors[0] || 'Gagal memproses batch ekstraksi AI.' },
+        { status: firstErrorStatus }
       );
     }
 
@@ -741,30 +756,35 @@ ATURAN KETAT:
 
       invalidateHadistCaches();
 
-      // Simpan hash isi brosur secara serial agar worker paralel tidak saling menimpa
-      try {
-        await enqueueHashUpdate(async () => {
-          const { data: existingHashRow } = await supabase
-            .from('system_settings')
-            .select('value')
-            .eq('key', 'hadist_extract_hashes')
-            .maybeSingle();
-          let hashes: Record<string, string> = {};
-          if (existingHashRow?.value) {
-            try { hashes = JSON.parse(existingHashRow.value) || {}; } catch {}
-          }
-          hashes[brosur_id] = currentHash;
-          await supabase
-            .from('system_settings')
-            .upsert({ key: 'hadist_extract_hashes', value: JSON.stringify(hashes) }, { onConflict: 'key' });
-        });
-      } catch (hashErr) {
-        console.warn('Warning updating extract hash:', hashErr);
+      // Hanya tandai hash selesai penuh jika tidak ada batch yang gagal
+      if (failedBatchErrors.length === 0) {
+        try {
+          await enqueueHashUpdate(async () => {
+            const { data: existingHashRow } = await supabase
+              .from('system_settings')
+              .select('value')
+              .eq('key', 'hadist_extract_hashes')
+              .maybeSingle();
+            let hashes: Record<string, string> = {};
+            if (existingHashRow?.value) {
+              try { hashes = JSON.parse(existingHashRow.value) || {}; } catch {}
+            }
+            hashes[brosur_id] = currentHash;
+            await supabase
+              .from('system_settings')
+              .upsert({ key: 'hadist_extract_hashes', value: JSON.stringify(hashes) }, { onConflict: 'key' });
+          });
+        } catch (hashErr) {
+          console.warn('Warning updating extract hash:', hashErr);
+        }
       }
     }
 
     return NextResponse.json({
       success: true,
+      partial: failedBatchErrors.length > 0,
+      failed_batches: failedBatchErrors.length,
+      partial_error: failedBatchErrors[0] || null,
       mode: 'block-pointer',
       provider:
         aiTarget.provider === 'sumopod'

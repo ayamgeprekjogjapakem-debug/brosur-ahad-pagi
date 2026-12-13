@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import LiveClockText from '@/app/components/LiveClockText';
 import { Clock, MapPin, ChevronLeft, ChevronRight, X, Globe, Settings2, CalendarDays, Sparkles } from 'lucide-react';
 import { format, startOfMonth, getDay, getDaysInMonth } from 'date-fns';
 import { id } from 'date-fns/locale';
@@ -139,13 +140,6 @@ export default function KalenderPage() {
     loadAnalysis();
   }, []);
 
-  // Waktu dunia aktual
-  const [now, setNow] = useState(new Date());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
   const fetchCalendar = async (year: number, month: number, city: string, country: string, method: number, adjustment: number) => {
     setLoading(true);
     setError(null);
@@ -263,18 +257,6 @@ export default function KalenderPage() {
     { name: 'Tokyo', tz: 'Asia/Tokyo' },
   ];
 
-  const getTimeParts = (tz: string) => {
-    try {
-      const timeStr = new Intl.DateTimeFormat('id-ID', { 
-        timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit'
-      }).format(now).replace(/\./g, ':');
-      const [h, m, s] = timeStr.split(':');
-      return { h, m, s };
-    } catch {
-      return { h: '--', m: '--', s: '--' };
-    }
-  };
-
   return (
     <div className="w-full max-w-7xl mx-auto py-6 md:py-8 font-sans antialiased text-slate-800 select-none space-y-6">
       
@@ -330,18 +312,12 @@ export default function KalenderPage() {
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 mt-auto">
-            {timezones.map(tz => {
-              const time = getTimeParts(tz.tz);
-              return (
-                <div key={tz.name} className="flex flex-col p-3 bg-slate-50/70 rounded-xl border border-slate-200/70 hover:border-emerald-300 transition-colors">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">{tz.name}</span>
-                  <div className="flex items-baseline font-mono tracking-tight">
-                    <span className="text-xl sm:text-2xl font-bold text-slate-900">{time.h}:{time.m}</span>
-                    <span className="text-[11px] font-semibold text-slate-400 ml-0.5">:{time.s}</span>
-                  </div>
-                </div>
-              );
-            })}
+            {timezones.map(tz => (
+              <div key={tz.name} className="flex flex-col p-3 bg-slate-50/70 rounded-xl border border-slate-200/70 hover:border-emerald-300 transition-colors">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">{tz.name}</span>
+                <LiveClockText tz={tz.tz} splitSeconds />
+              </div>
+            ))}
           </div>
         </div>
 

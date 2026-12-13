@@ -30,6 +30,7 @@ import {
   HadistSyncChangeKind,
   sendHadistSyncPushNotification,
 } from '@/utils/hadistPushNotif';
+import { showSnackbar } from '@/utils/snackbar';
 
 interface RelatedBrosur {
   id: string;
@@ -248,6 +249,16 @@ export default function DetailKitabPage() {
       kitabName: kitabMeta?.nama || slugStr,
     });
     setPushNotifBanner(result);
+    showSnackbar({
+      title:
+        result.status === 'sent'
+          ? 'Notif Flutter Terkirim'
+          : result.status === 'simulated'
+            ? 'Notif Flutter (Simulasi)'
+            : 'Notif Flutter Gagal',
+      message: result.message,
+      variant: result.status === 'failed' ? 'warning' : 'success',
+    });
   };
 
   const handleSingleReverseDeepSeek = async (b: RelatedBrosur) => {
@@ -262,16 +273,26 @@ export default function DetailKitabPage() {
       const r = await regenerateSingleBrosur(b.id, b.judul);
       if (slugStr === 'tidak-dikenal' && r.unknownCount > 0) {
         const classified = Math.max(0, r.savedCount - r.unknownCount);
-        alert(
-          `Selesai! ${r.savedCount} dalil diperbarui dari "${b.judul}".\n• ${classified} dalil berhasil diklasifikasikan ke kitabnya.\n• ${r.unknownCount} dalil tetap di Tidak Dikenal karena naskah brosur tidak mencantumkan nama kitab.`
-        );
+        showSnackbar({
+          title: `Re-Generate Selesai (${r.savedCount} Dalil)`,
+          message: `• ${classified} masuk ke kitabnya.\n• ${r.unknownCount} tetap Tidak Dikenal (naskah tidak menyebut kitab).`,
+          variant: 'info',
+        });
       } else {
-        alert(`Selesai! ${r.savedCount} dalil tersimpan & diperbarui dari "${b.judul}".`);
+        showSnackbar({
+          title: 'Re-Generate DeepSeek Berhasil!',
+          message: `${r.savedCount} dalil tersimpan & diperbarui dari "${b.judul}".`,
+          variant: 'success',
+        });
       }
       fetchDetail(true);
       await triggerFlutterSyncNotif('adjust', r.savedCount || 1, 1, b.judul);
     } catch (e: any) {
-      alert('Gagal Re-Generate DeepSeek: ' + (e.message || e));
+      showSnackbar({
+        title: 'Gagal Re-Generate DeepSeek',
+        message: e?.message || String(e),
+        variant: 'error',
+      });
     }
   };
 

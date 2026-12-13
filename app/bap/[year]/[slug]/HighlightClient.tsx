@@ -51,7 +51,7 @@ export default function HighlightClient({ brosur }: { brosur: BrosurData }) {
         if (!node.nodeValue || !node.parentNode) return;
         const span = document.createElement('span');
         // Wrap arabic text with span.arabic
-        span.innerHTML = node.nodeValue.replace(arabicReplaceRegex, '<span class="arabic inline-block" dir="rtl">$1</span>');
+        span.innerHTML = node.nodeValue.replace(arabicReplaceRegex, '<span class="arabic" dir="rtl">$1</span>');
         node.parentNode.replaceChild(span, node);
       });
 

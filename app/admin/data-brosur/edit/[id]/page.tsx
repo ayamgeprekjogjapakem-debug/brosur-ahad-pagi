@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, use } from 'react';
+import React, { useEffect, useMemo, useState, use } from 'react';
 import { createClient } from '@/utils/supabase/client';
 import { 
   Loader2, ArrowLeft, Save, FolderArchive, Sparkles, 
@@ -9,6 +9,7 @@ import {
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import RichTextEditor from '@/app/admin/components/RichTextEditor';
+import { buildBrosurSlug, buildCategorySlug, slugifyText, sortCategoriesAndYears } from '@/utils/slug';
 
 export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
@@ -22,10 +23,10 @@ export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: 
   const [folderId, setFolderId] = useState('');
 
   const [folders, setFolders] = useState<any[]>([]);
-  const [availableYears, setAvailableYears] = useState<number[]>(() => {
-    const list: number[] = [];
+  const [availableYears, setAvailableYears] = useState<string[]>(() => {
+    const list: string[] = [];
     for (let y = currentYear + 1; y >= 1995; y--) {
-      list.push(y);
+      list.push(String(y));
     }
     return list;
   });
@@ -35,7 +36,7 @@ export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: 
   const [errorMsg, setErrorMsg] = useState('');
 
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -64,7 +65,9 @@ export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: 
             hasMore = false;
           } else {
             yData.forEach((d: any) => {
-              if (d.tahun) allYears.add(d.tahun);
+              if (d.tahun !== null && d.tahun !== undefined && String(d.tahun).trim() !== '') {
+                allYears.add(String(d.tahun).trim() as any);
+              }
             });
             if (yData.length < step) {
               hasMore = false;
@@ -85,18 +88,18 @@ export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: 
             const parsed = JSON.parse(customYearsSetting.value);
             if (Array.isArray(parsed)) {
               parsed.forEach((y: any) => {
-                const num = parseInt(y, 10);
-                if (!isNaN(num)) allYears.add(num);
+                const str = String(y || '').trim();
+                if (str) allYears.add(str as any);
               });
             }
           }
         } catch (e) {}
 
         const nowYear = new Date().getFullYear();
-        allYears.add(nowYear);
-        allYears.add(nowYear + 1);
+        allYears.add(String(nowYear) as any);
+        allYears.add(String(nowYear + 1) as any);
 
-        const sorted = Array.from(allYears).sort((a, b) => b - a);
+        const sorted = sortCategoriesAndYears(Array.from(allYears).map(String));
         setAvailableYears(sorted);
       } catch (err) {
         console.error('Error fetching years in edit form:', err);
@@ -116,10 +119,7 @@ export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: 
         const loadedTahun = data.tahun?.toString() || '';
         setTahun(loadedTahun);
         if (loadedTahun) {
-          const numTahun = parseInt(loadedTahun, 10);
-          if (!isNaN(numTahun)) {
-            setAvailableYears(prev => Array.from(new Set([...prev, numTahun])).sort((a, b) => b - a));
-          }
+          setAvailableYears(prev => sortCategoriesAndYears([...prev, loadedTahun]));
         }
         setSlug(data.slug || '');
         setKonten(data.konten || '');
@@ -142,19 +142,25 @@ export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: 
       return;
     }
 
+    const tahunValue = /^\d+$/.test(tahun.trim()) ? parseInt(tahun.trim(), 10) : tahun.trim();
+    const normalizedSlug = slugifyText(slug.trim()) || buildBrosurSlug(judul);
+
     const { error } = await supabase
       .from('brosur')
       .update({
         judul: judul.trim(),
-        tahun: parseInt(tahun, 10),
-        slug: slug.trim(),
+        tahun: tahunValue,
+        slug: normalizedSlug,
         konten: konten.trim(),
         folder_id: folderId
       })
       .eq('id', id);
 
     if (error) {
-      setErrorMsg(`Gagal menyimpan perubahan: ${error.message}`);
+      const extraHint = error.message?.includes('invalid input syntax for type integer')
+        ? ' (Kolom brosur.tahun di Supabase masih bertipe integer; jalankan: ALTER TABLE brosur ALTER COLUMN tahun TYPE text USING tahun::text;)'
+        : '';
+      setErrorMsg(`Gagal menyimpan perubahan: ${error.message}${extraHint}`);
       setSaving(false);
     } else {
       router.push(`/admin/data-brosur?success=updated&title=${encodeURIComponent(judul.trim())}`);
@@ -214,7 +220,7 @@ export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: 
 
         <div className="flex items-center gap-2 self-end sm:self-center">
           <Link
-            href={`/bap/${tahun || '2026'}/${slug || id}`}
+            href={`/bap/${buildCategorySlug(tahun || '2026')}/${slugifyText(slug) || slug || id}`}
             target="_blank"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-zinc-600 hover:text-emerald-700 hover:bg-emerald-50 rounded-xl transition"
             title="Buka brosur di tab baru"
@@ -322,7 +328,13 @@ export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: 
               <LinkIcon size={13} className="text-zinc-400" />
               <span>Slug / Alamat URL Publik</span>
             </label>
-            <span className="text-[11px] text-zinc-400">Pengenal unik URL tautan brosur</span>
+            <button
+              type="button"
+              onClick={() => setSlug(buildBrosurSlug(judul))}
+              className="text-[11px] font-semibold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+            >
+              Generate Slug Bersih
+            </button>
           </div>
           <input
             type="text"
@@ -332,7 +344,7 @@ export default function AdminEditBrosurPage({ params }: { params: Promise<{ id: 
             className="w-full bg-[#FAFAFA] border border-zinc-200/80 rounded-xl px-3.5 py-2.5 text-xs text-zinc-800 font-mono outline-none focus:bg-white focus:border-emerald-500 transition"
           />
           <p className="text-[11px] text-zinc-400">
-            Tautan publik saat ini: <code className="bg-zinc-100 px-1 py-0.5 rounded text-zinc-600">/bap/{tahun}/{slug}</code>
+            Tautan publik saat ini: <code className="bg-zinc-100 px-1 py-0.5 rounded text-zinc-600">/bap/{buildCategorySlug(tahun) || 'kategori-tahun'}/{slugifyText(slug) || slug}</code>
           </p>
         </div>
 

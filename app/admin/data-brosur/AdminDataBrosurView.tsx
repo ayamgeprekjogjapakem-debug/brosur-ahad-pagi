@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useSearchParams, useRouter, usePathname } from 'next/navigation';
+import CategoryGeneratePipModal from './components/CategoryGeneratePipModal';
 import {
   FOLDER_SORT_SETTINGS_KEY,
   FolderSortMode,
@@ -20,9 +21,48 @@ import {
   resolveFolderSortMode,
 } from '@/utils/folderSortHelper';
 import { sendHadistSyncPushNotification } from '@/utils/hadistPushNotif';
+import { showSnackbar } from '@/utils/snackbar';
+import { buildCategorySlug, sortCategoriesAndYears } from '@/utils/slug';
 
 interface AdminDataBrosurViewProps {
   initialTab?: 'brosur' | 'koleksi' | 'tahun';
+}
+
+function formatBrosurTime(createdAt?: string | null, updatedAt?: string | null) {
+  const cTime = createdAt ? new Date(createdAt).getTime() : 0;
+  const uTime = updatedAt ? new Date(updatedAt).getTime() : 0;
+  const isEdited = uTime > 0 && cTime > 0 && Math.abs(uTime - cTime) > 60_000;
+  const target = isEdited ? updatedAt : createdAt || updatedAt;
+  if (!target) return null;
+
+  const d = new Date(target);
+  if (isNaN(d.getTime())) return null;
+
+  const dateText = d.toLocaleDateString('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const timeText = d.toLocaleTimeString('id-ID', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+
+  const formatFull = (iso?: string | null) => {
+    if (!iso) return '-';
+    const dt = new Date(iso);
+    if (isNaN(dt.getTime())) return '-';
+    return `${dt.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' })} ${dt.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false })}`;
+  };
+
+  return {
+    badge: isEdited ? 'Diedit' : 'Upload',
+    isEdited,
+    dateText,
+    timeText,
+    tooltip: `Upload: ${formatFull(createdAt)}\nDiedit: ${formatFull(updatedAt)}`,
+  };
 }
 
 export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminDataBrosurViewProps) {
@@ -37,18 +77,26 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
   // Brosur List State
   const [brosurs, setBrosurs] = useState<any[]>([]);
   const [folders, setFolders] = useState<any[]>([]);
-  const [availableYears, setAvailableYears] = useState<number[]>([]);
+  const [availableYears, setAvailableYears] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [metadataLoading, setMetadataLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Count Maps (Jumlah brosur per koleksi & per tahun)
+  // Count Maps (Jumlah brosur per koleksi & per tahun/kategori)
   const [folderCounts, setFolderCounts] = useState<Record<string, number>>({});
-  const [yearCounts, setYearCounts] = useState<Record<number, number>>({});
+  const [yearCounts, setYearCounts] = useState<Record<string, number>>({});
+  const [yearBrosurIdsMap, setYearBrosurIdsMap] = useState<Record<string, string[]>>({});
 
   // Pagination & Filters Brosur
   const [currentPage, setCurrentPage] = useState(1);
   const [totalBrosurs, setTotalBrosurs] = useState(0);
+  const [globalTotalBrosurs, setGlobalTotalBrosurs] = useState(0);
+  const [generateModalTarget, setGenerateModalTarget] = useState<{
+    year: string;
+    totalCount: number;
+    unparsedCount: number;
+  } | null>(null);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [filterFolder, setFilterFolder] = useState<string>(searchParams?.get('folder') || '');
   const [filterTahun, setFilterTahun] = useState<string>(searchParams?.get('tahun') || '');
@@ -80,10 +128,33 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
   const [folderSortModeInput, setFolderSortModeInput] = useState<FolderSortMode>('default');
   const [isSavingSortFolderId, setIsSavingSortFolderId] = useState<string | null>(null);
 
-  // Pagination & Filter untuk Tab Tahun
+  // Pagination & Filter untuk Tab Tahun (tersinkron dengan ?page= di URL)
   const [searchTahun, setSearchTahun] = useState('');
-  const [pageTahun, setPageTahun] = useState(1);
+  const [pageTahun, setPageTahun] = useState(() =>
+    Math.max(1, parseInt(searchParams?.get('page') || '1', 10) || 1)
+  );
   const itemsPerTahunPage = 12;
+
+  const updatePageTahun = (nextPage: number) => {
+    const safePage = Math.max(1, nextPage);
+    setPageTahun(safePage);
+    if (activeTab === 'tahun' && pathname) {
+      const params = new URLSearchParams(searchParams?.toString() || '');
+      if (safePage <= 1) {
+        params.delete('page');
+      } else {
+        params.set('page', String(safePage));
+      }
+      const qs = params.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'tahun') return;
+    const urlPage = Math.max(1, parseInt(searchParams?.get('page') || '1', 10) || 1);
+    setPageTahun(prev => (prev === urlPage ? prev : urlPage));
+  }, [activeTab, searchParams]);
 
   // Tahun Modal State (Tambah Tahun)
   const [isYearModalOpen, setIsYearModalOpen] = useState(false);
@@ -92,9 +163,14 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
   const [yearModalError, setYearModalError] = useState('');
 
   // Parsing Stats State (hadist_brosur)
-  const [parsingStats, setParsingStats] = useState<{ totalHadist: number; parsedBrosurIds: Set<string> }>({
+  const [parsingStats, setParsingStats] = useState<{
+    totalHadist: number;
+    parsedBrosurIds: Set<string>;
+    hadistCountMap: Record<string, number>;
+  }>({
     totalHadist: 0,
     parsedBrosurIds: new Set(),
+    hadistCountMap: {},
   });
 
   // Quick Assign Folder Modal State
@@ -123,7 +199,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
       setActiveTab('tahun');
     } else if (pathname.includes('/koleksi')) {
       setActiveTab('koleksi');
-    } else if (pathname.includes('/tahun')) {
+    } else if (pathname.includes('/kategori/tahun') || pathname.includes('/tahun')) {
       setActiveTab('tahun');
     } else {
       setActiveTab(initialTab);
@@ -223,7 +299,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
 
   const fetchYears = async () => {
     try {
-      let allYears = new Set<number>();
+      const allYears = new Set<string>();
       let from = 0;
       const step = 1000;
       let hasMore = true;
@@ -239,7 +315,9 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
           hasMore = false;
         } else {
           data.forEach(d => {
-            if (d.tahun) allYears.add(d.tahun);
+            if (d.tahun !== null && d.tahun !== undefined && String(d.tahun).trim() !== '') {
+              allYears.add(String(d.tahun).trim());
+            }
           });
           if (data.length < step) {
             hasMore = false;
@@ -249,7 +327,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
         }
       }
 
-      // Ambil daftar custom_years yang tersimpan di system_settings jika ada
+      // Ambil daftar custom_years (tahun maupun kategori teks) yang tersimpan di system_settings
       try {
         const { data: customYearsSetting } = await supabase
           .from('system_settings')
@@ -261,8 +339,8 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
           const parsed = JSON.parse(customYearsSetting.value);
           if (Array.isArray(parsed)) {
             parsed.forEach((y: any) => {
-              const num = parseInt(y, 10);
-              if (!isNaN(num)) allYears.add(num);
+              const str = String(y || '').trim();
+              if (str) allYears.add(str);
             });
           }
         }
@@ -270,37 +348,56 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
         console.warn('Could not load custom_years setting:', err);
       }
 
-      const sortedYears = Array.from(allYears).sort((a, b) => b - a);
-      setAvailableYears(sortedYears);
+      setAvailableYears(sortCategoriesAndYears(Array.from(allYears)));
     } catch (e) {
       console.error('Error fetching available years:', e);
-      const currentYear = new Date().getFullYear();
-      const fallbackYears: number[] = [];
-      for (let y = currentYear; y >= 1995; y--) {
-        fallbackYears.push(y);
-      }
-      setAvailableYears(fallbackYears);
+      setAvailableYears([]);
     }
   };
 
-  // Hitung jumlah brosur per folder dan per tahun secara efisien
+  // Hitung jumlah brosur per folder dan per tahun secara akurat (full pagination > 1.000 baris)
   const fetchCounts = async () => {
     try {
-      const { data } = await supabase.from('brosur').select('folder_id, tahun');
-      if (data) {
-        const fCounts: Record<string, number> = {};
-        const yCounts: Record<number, number> = {};
-        data.forEach((b: any) => {
-          if (b.folder_id) {
-            fCounts[b.folder_id] = (fCounts[b.folder_id] || 0) + 1;
+      const fCounts: Record<string, number> = {};
+      const yCounts: Record<string, number> = {};
+      const yIdMap: Record<string, string[]> = {};
+      let from = 0;
+      const step = 1000;
+      let hasMore = true;
+
+      while (hasMore) {
+        const { data, error } = await supabase
+          .from('brosur')
+          .select('id, folder_id, tahun')
+          .range(from, from + step - 1);
+
+        if (error || !data || data.length === 0) {
+          hasMore = false;
+        } else {
+          data.forEach((b: any) => {
+            if (b.folder_id) {
+              fCounts[b.folder_id] = (fCounts[b.folder_id] || 0) + 1;
+            }
+            if (b.tahun !== null && b.tahun !== undefined && String(b.tahun).trim() !== '') {
+              const key = String(b.tahun).trim();
+              yCounts[key] = (yCounts[key] || 0) + 1;
+              if (b.id) {
+                if (!yIdMap[key]) yIdMap[key] = [];
+                yIdMap[key].push(b.id);
+              }
+            }
+          });
+          if (data.length < step) {
+            hasMore = false;
+          } else {
+            from += step;
           }
-          if (b.tahun) {
-            yCounts[b.tahun] = (yCounts[b.tahun] || 0) + 1;
-          }
-        });
-        setFolderCounts(fCounts);
-        setYearCounts(yCounts);
+        }
       }
+
+      setFolderCounts(fCounts);
+      setYearCounts(yCounts);
+      setYearBrosurIdsMap(yIdMap);
     } catch (e) {
       console.error('Error fetching counts:', e);
     }
@@ -309,6 +406,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
   const fetchParsingStats = async () => {
     try {
       const idSet = new Set<string>();
+      const countMap: Record<string, number> = {};
       let from = 0;
       const step = 1000;
       let hasMore = true;
@@ -326,7 +424,10 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
         } else {
           if (count !== null && total === 0) total = count;
           data.forEach((item: any) => {
-            if (item.brosur_id) idSet.add(item.brosur_id);
+            if (item.brosur_id) {
+              idSet.add(item.brosur_id);
+              countMap[item.brosur_id] = (countMap[item.brosur_id] || 0) + 1;
+            }
           });
           if (data.length < step) {
             hasMore = false;
@@ -339,6 +440,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
       setParsingStats({
         totalHadist: total || idSet.size,
         parsedBrosurIds: idSet,
+        hadistCountMap: countMap,
       });
     } catch (e) {
       console.error('Error fetching parsing stats:', e);
@@ -346,10 +448,33 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
   };
 
   useEffect(() => {
-    fetchFolders();
-    fetchYears();
-    fetchCounts();
-    fetchParsingStats();
+    let active = true;
+    const loadMetadata = async () => {
+      setMetadataLoading(true);
+      try {
+        await Promise.all([
+          fetchFolders(),
+          fetchYears(),
+          fetchCounts(),
+          fetchParsingStats(),
+          (async () => {
+            const { count } = await supabase
+              .from('brosur')
+              .select('id', { count: 'exact', head: true });
+            if (active && typeof count === 'number') {
+              setGlobalTotalBrosurs(count);
+              setTotalBrosurs(prev => (prev === 0 ? count : prev));
+            }
+          })(),
+        ]);
+      } finally {
+        if (active) setMetadataLoading(false);
+      }
+    };
+    loadMetadata();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Fetch Brosur Data
@@ -358,8 +483,8 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
 
     // Jika filter parsing "sudah", gunakan !inner join agar native SQL inner join tanpa URL overhead
     const selectClause = filterParsing === 'sudah'
-      ? 'id, judul, tahun, slug, created_at, folder_id, folders(name), hadist_brosur!inner(id)'
-      : 'id, judul, tahun, slug, created_at, folder_id, folders(name), hadist_brosur(id)';
+      ? 'id, judul, tahun, slug, created_at, updated_at, folder_id, folders(name), hadist_brosur!inner(id)'
+      : 'id, judul, tahun, slug, created_at, updated_at, folder_id, folders(name), hadist_brosur(id)';
 
     let query = supabase
       .from('brosur')
@@ -393,23 +518,97 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
       query = query.eq('tahun', filterTahun);
     }
 
+    const from = (currentPage - 1) * itemsPerPage;
+    const to = from + itemsPerPage - 1;
+
+    // Penanganan akurat untuk filter "Belum Diparsing" (menghindari batas 150 ID IN/NOT IN & halaman bolong)
     if (filterParsing === 'belum') {
       let currentSet = parsingStats.parsedBrosurIds;
       if (currentSet.size === 0) {
-        const { data: hData } = await supabase.from('hadist_brosur').select('brosur_id');
-        if (hData) {
-          currentSet = new Set(hData.map((h: any) => h.brosur_id).filter(Boolean));
+        const tempSet = new Set<string>();
+        let hFrom = 0;
+        let hMore = true;
+        while (hMore) {
+          const { data: hData } = await supabase
+            .from('hadist_brosur')
+            .select('brosur_id')
+            .not('brosur_id', 'is', null)
+            .range(hFrom, hFrom + 999);
+          if (!hData || hData.length === 0) {
+            hMore = false;
+          } else {
+            hData.forEach((h: any) => {
+              if (h.brosur_id) tempSet.add(h.brosur_id);
+            });
+            if (hData.length < 1000) hMore = false;
+            else hFrom += 1000;
+          }
+        }
+        currentSet = tempSet;
+      }
+
+      const orderedUnparsedIds: string[] = [];
+      let idFrom = 0;
+      let idMore = true;
+      while (idMore) {
+        let idQuery = supabase.from('brosur').select('id');
+        if (sortBy === 'terbaru') {
+          idQuery = idQuery.order('created_at', { ascending: false, nullsFirst: false });
+        } else if (sortBy === 'tahun_desc') {
+          idQuery = idQuery.order('tahun', { ascending: false }).order('judul', { ascending: true });
+        } else if (sortBy === 'tahun_asc') {
+          idQuery = idQuery.order('tahun', { ascending: true }).order('judul', { ascending: true });
+        } else if (sortBy === 'judul_asc') {
+          idQuery = idQuery.order('judul', { ascending: true });
+        } else if (sortBy === 'judul_desc') {
+          idQuery = idQuery.order('judul', { ascending: false });
+        }
+        if (searchTerm.trim()) idQuery = idQuery.ilike('judul', `%${searchTerm.trim()}%`);
+        if (filterFolder) {
+          idQuery = filterFolder === 'none' ? idQuery.is('folder_id', null) : idQuery.eq('folder_id', filterFolder);
+        }
+        if (filterTahun) idQuery = idQuery.eq('tahun', filterTahun);
+
+        const { data: idRows, error: idErr } = await idQuery.range(idFrom, idFrom + 999);
+        if (idErr || !idRows || idRows.length === 0) {
+          idMore = false;
+        } else {
+          idRows.forEach((r: any) => {
+            if (r.id && !currentSet.has(r.id)) {
+              orderedUnparsedIds.push(r.id);
+            }
+          });
+          if (idRows.length < 1000) idMore = false;
+          else idFrom += 1000;
         }
       }
 
-      const parsedIds = Array.from(currentSet);
-      if (parsedIds.length > 0 && parsedIds.length <= 150) {
-        query = query.not('id', 'in', `(${parsedIds.map(id => `"${id}"`).join(',')})`);
+      const pageIds = orderedUnparsedIds.slice(from, to + 1);
+      setTotalBrosurs(orderedUnparsedIds.length);
+      if (pageIds.length === 0) {
+        setBrosurs([]);
+        setLoading(false);
+        return;
       }
-    }
 
-    const from = (currentPage - 1) * itemsPerPage;
-    const to = from + itemsPerPage - 1;
+      const { data: pageRows, error: pageErr } = await supabase
+        .from('brosur')
+        .select('id, judul, tahun, slug, created_at, updated_at, folder_id, folders(name)')
+        .in('id', pageIds);
+
+      if (!pageErr && pageRows) {
+        const rowMap = new Map(pageRows.map((r: any) => [r.id, r]));
+        const sortedRows = pageIds
+          .map(id => rowMap.get(id))
+          .filter(Boolean)
+          .map((r: any) => ({ ...r, hadist_brosur: [] }));
+        setBrosurs(sortedRows);
+      } else if (pageErr) {
+        console.error('Error fetching unparsed brosur page:', pageErr);
+      }
+      setLoading(false);
+      return;
+    }
 
     let { data, count, error } = await query.range(from, to);
 
@@ -417,7 +616,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
     if (error && (error.message?.includes('relationship') || error.code === 'PGRST200')) {
       let fallbackQuery = supabase
         .from('brosur')
-        .select('id, judul, tahun, slug, created_at, folder_id, folders(name)', { count: 'exact' });
+        .select('id, judul, tahun, slug, created_at, updated_at, folder_id, folders(name)', { count: 'exact' });
 
       if (sortBy === 'terbaru') {
         fallbackQuery = fallbackQuery.order('created_at', { ascending: false, nullsFirst: false });
@@ -458,21 +657,20 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
 
       const fbRes = await fallbackQuery.range(from, to);
       data = fbRes.data
-        ? fbRes.data.map((b: any) => ({
-            ...b,
-            hadist_brosur: parsingStats.parsedBrosurIds.has(b.id) ? [{ id: 'parsed' }] : [],
-          }))
+        ? fbRes.data.map((b: any) => {
+            const hCount = parsingStats.hadistCountMap[b.id] || 0;
+            return {
+              ...b,
+              hadist_brosur: hCount > 0 ? Array.from({ length: hCount }, () => ({ id: 'parsed' })) : [],
+            };
+          })
         : null;
       count = fbRes.count;
       error = fbRes.error;
     }
 
     if (!error && data) {
-      let filteredData = data;
-      if (filterParsing === 'belum' && parsingStats.parsedBrosurIds.size > 150) {
-        filteredData = data.filter((b: any) => !b.hadist_brosur || b.hadist_brosur.length === 0);
-      }
-      setBrosurs(filteredData);
+      setBrosurs(data);
       if (count !== null) setTotalBrosurs(count);
     } else if (error) {
       console.error('Error fetching brosurs:', error);
@@ -524,14 +722,18 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
       // Perbarui statistik
       setParsingStats(prev => {
         const newSet = new Set(prev.parsedBrosurIds);
+        const newMap = { ...prev.hadistCountMap };
         if (count > 0) {
           newSet.add(brosurId);
+          newMap[brosurId] = count;
         } else {
           newSet.delete(brosurId);
+          delete newMap[brosurId];
         }
         return {
           totalHadist: Math.max(0, prev.totalHadist + count),
           parsedBrosurIds: newSet,
+          hadistCountMap: newMap,
         };
       });
 
@@ -542,22 +744,25 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
           brosurCount: 1,
           sampleTitle: judul,
         });
-        setSnackbar({
-          show: true,
-          message: isReparse ? 'Ekstraksi Ulang AI Berhasil!' : 'Ekstraksi AI Hadits Berhasil!',
-          sub: `Ditemukan & disimpan ${count} dalil dari brosur "${judul}".`
+        showSnackbar({
+          title: isReparse ? 'Ekstraksi Ulang AI Berhasil!' : 'Ekstraksi AI Hadits Berhasil!',
+          message: `Ditemukan & disimpan ${count} dalil dari brosur "${judul}".`,
+          variant: 'success',
         });
       } else {
-        setSnackbar({
-          show: true,
-          message: 'Ekstraksi AI Selesai',
-          sub: `Tidak ditemukan kutipan hadits/ayat pada brosur "${judul}".`
+        showSnackbar({
+          title: 'Ekstraksi AI Selesai',
+          message: `Tidak ditemukan kutipan hadits/ayat pada brosur "${judul}".`,
+          variant: 'info',
         });
       }
-      setTimeout(() => setSnackbar(null), 5000);
     } catch (err: any) {
       console.error('Error parsing single brosur with AI:', err);
-      alert(`Gagal mengekstrak brosur "${judul}" dengan AI: ${err.message}`);
+      showSnackbar({
+        title: `Gagal Ekstrak "${judul}"`,
+        message: err.message || 'Terjadi kesalahan saat memanggil AI.',
+        variant: 'error',
+      });
     } finally {
       setParsingBrosurId(null);
     }
@@ -625,6 +830,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
               return {
                 totalHadist: prev.totalHadist + count,
                 parsedBrosurIds: newSet,
+                hadistCountMap: { ...prev.hadistCountMap, [bro.id]: count },
               };
             });
           }
@@ -645,12 +851,11 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
       });
     }
 
-    setSnackbar({
-      show: true,
-      message: 'Batch Ekstraksi AI Selesai!',
-      sub: `Berhasil memproses ${successCount} brosur. Total ${totalFound} dalil berhasil diekstrak.`
+    showSnackbar({
+      title: 'Batch Ekstraksi AI Selesai!',
+      message: `Berhasil memproses ${successCount} brosur. Total ${totalFound} dalil berhasil diekstrak.`,
+      variant: totalFound > 0 ? 'success' : 'info',
     });
-    setTimeout(() => setSnackbar(null), 6000);
     fetchParsingStats();
   };
 
@@ -914,7 +1119,10 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
   // Helper & Handlers untuk Manajemen Kategori Tahun
   const handleOpenCreateYear = () => {
     const currentYear = new Date().getFullYear();
-    const nextPossibleYear = availableYears.length > 0 ? Math.max(...availableYears) + 1 : currentYear;
+    const numericYears = availableYears
+      .map(y => (/^\d{4}$/.test(y) ? parseInt(y, 10) : NaN))
+      .filter(n => !isNaN(n));
+    const nextPossibleYear = numericYears.length > 0 ? Math.max(...numericYears) + 1 : currentYear;
     setNewYearInput(nextPossibleYear.toString());
     setYearModalError('');
     setIsYearModalOpen(true);
@@ -924,20 +1132,34 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
     e.preventDefault();
     setYearModalError('');
 
-    const numYear = parseInt(newYearInput.trim(), 10);
-    if (isNaN(numYear) || numYear < 1950 || numYear > 2100) {
-      setYearModalError('Tahun harus berupa 4 angka yang valid antara 1950 - 2100.');
+    const trimmedCategory = newYearInput.trim();
+    if (!trimmedCategory) {
+      setYearModalError('Nama kategori atau tahun wajib diisi.');
       return;
     }
 
-    if (availableYears.includes(numYear)) {
-      setYearModalError(`Kategori tahun ${numYear} sudah ada dalam daftar.`);
+    if (/^\d+$/.test(trimmedCategory)) {
+      const numYear = parseInt(trimmedCategory, 10);
+      if (numYear < 1950 || numYear > 2100) {
+        setYearModalError('Jika berupa angka tahun, harus antara 1950 - 2100.');
+        return;
+      }
+    } else if (trimmedCategory.length < 2) {
+      setYearModalError('Judul kategori minimal 2 karakter.');
+      return;
+    }
+
+    const exists = availableYears.some(
+      (y) => y.toLowerCase() === trimmedCategory.toLowerCase() || buildCategorySlug(y) === buildCategorySlug(trimmedCategory)
+    );
+    if (exists) {
+      setYearModalError(`Kategori/Tahun "${trimmedCategory}" sudah ada dalam daftar.`);
       return;
     }
 
     setIsSavingYear(true);
     try {
-      let existingCustom: number[] = [];
+      let existingCustom: string[] = [];
       try {
         const { data: curSetting } = await supabase
           .from('system_settings')
@@ -946,13 +1168,13 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
           .single();
         if (curSetting?.value) {
           const parsed = JSON.parse(curSetting.value);
-          if (Array.isArray(parsed)) existingCustom = parsed;
+          if (Array.isArray(parsed)) existingCustom = parsed.map((v: any) => String(v).trim()).filter(Boolean);
         }
       } catch (e) {
         // Abaikan jika belum ada
       }
 
-      const updatedCustom = Array.from(new Set([...existingCustom, numYear])).sort((a, b) => b - a);
+      const updatedCustom = sortCategoriesAndYears([...existingCustom, trimmedCategory]);
 
       const { error } = await supabase
         .from('system_settings')
@@ -965,33 +1187,33 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
         console.warn('Gagal menyimpan ke system_settings, tetap perbarui local state:', error);
       }
 
-      setAvailableYears(prev => Array.from(new Set([...prev, numYear])).sort((a, b) => b - a));
+      setAvailableYears(prev => sortCategoriesAndYears([...prev, trimmedCategory]));
       setIsYearModalOpen(false);
 
       setSnackbar({
         show: true,
-        message: 'Kategori Tahun Berhasil Ditambahkan',
-        sub: `Tahun ${numYear} kini tersedia dalam daftar kategori.`
+        message: 'Kategori / Tahun Berhasil Ditambahkan',
+        sub: `"${trimmedCategory}" (slug: /bap/${buildCategorySlug(trimmedCategory)}) kini tersedia.`
       });
       setTimeout(() => setSnackbar(null), 4000);
     } catch (err: any) {
-      setYearModalError(err.message || 'Gagal menambahkan tahun.');
+      setYearModalError(err.message || 'Gagal menambahkan kategori/tahun.');
     } finally {
       setIsSavingYear(false);
     }
   };
 
-  const handleDeleteYear = async (year: number) => {
+  const handleDeleteYear = async (year: string) => {
     const count = yearCounts[year] || 0;
     if (count > 0) {
-      alert(`Tahun ${year} memiliki ${count} brosur yang masih tersimpan. Pindahkan atau hapus brosur terlebih dahulu untuk menghapus kategori tahun ini.`);
+      alert(`Kategori/Tahun "${year}" memiliki ${count} brosur yang masih tersimpan. Pindahkan atau hapus brosur terlebih dahulu untuk menghapus kategori ini.`);
       return;
     }
 
-    if (!confirm(`Hapus kategori tahun ${year}?`)) return;
+    if (!confirm(`Hapus kategori/tahun "${year}"?`)) return;
 
     try {
-      let existingCustom: number[] = [];
+      let existingCustom: string[] = [];
       try {
         const { data: curSetting } = await supabase
           .from('system_settings')
@@ -1000,7 +1222,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
           .single();
         if (curSetting?.value) {
           const parsed = JSON.parse(curSetting.value);
-          if (Array.isArray(parsed)) existingCustom = parsed;
+          if (Array.isArray(parsed)) existingCustom = parsed.map((v: any) => String(v).trim()).filter(Boolean);
         }
       } catch (e) {}
 
@@ -1017,12 +1239,12 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
 
       setSnackbar({
         show: true,
-        message: 'Kategori Tahun Dihapus',
-        sub: `Tahun ${year} telah dihapus dari daftar kategori.`
+        message: 'Kategori / Tahun Dihapus',
+        sub: `"${year}" telah dihapus dari daftar.`
       });
       setTimeout(() => setSnackbar(null), 4000);
     } catch (err: any) {
-      alert(`Gagal menghapus tahun: ${err.message}`);
+      alert(`Gagal menghapus kategori/tahun: ${err.message}`);
     }
   };
 
@@ -1086,10 +1308,13 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
     return filteredKoleksi.slice(start, start + itemsPerKoleksiPage);
   }, [filteredKoleksi, pageKoleksi]);
 
-  // Paginasi & Filtering untuk Tab Tahun
+  // Paginasi & Filtering untuk Tab Kategori/Tahun
   const filteredTahun = useMemo(() => {
     if (!searchTahun.trim()) return availableYears;
-    return availableYears.filter(y => y.toString().includes(searchTahun.trim()));
+    const q = searchTahun.trim().toLowerCase();
+    return availableYears.filter(y =>
+      y.toLowerCase().includes(q) || buildCategorySlug(y).includes(q)
+    );
   }, [availableYears, searchTahun]);
 
   const totalTahunPages = Math.ceil(filteredTahun.length / itemsPerTahunPage) || 1;
@@ -1108,12 +1333,12 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
     } else if (tab === 'koleksi') {
       router.push('/admin/data-brosur/koleksi');
     } else if (tab === 'tahun') {
-      router.push('/admin/data-brosur/tahun');
+      router.push('/admin/data-brosur/kategori/tahun');
     }
   };
 
   return (
-    <div className="max-w-5xl mx-auto space-y-8 animate-in fade-in duration-300 pb-16 relative">
+    <div className="w-full space-y-6 animate-in fade-in duration-300 pb-16 relative">
       
       {/* Floating Modern Clean Snackbar Notification */}
       {snackbar?.show && (
@@ -1162,48 +1387,6 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
         </div>
       </div>
 
-      {/* TABULAT NAVIGASI UTAMA (Daftar Brosur, Koleksi Tematik, Kategori Tahun) */}
-      <div className="flex items-center gap-1.5 p-1 bg-zinc-100/80 rounded-2xl w-fit flex-wrap border border-zinc-200/50">
-        {/* Tab 1: Daftar Brosur */}
-        <button
-          onClick={() => handleTabChange('brosur')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-            activeTab === 'brosur'
-              ? 'bg-white text-emerald-800 font-bold shadow-2xs'
-              : 'text-zinc-500 hover:text-zinc-900'
-          }`}
-        >
-          <FileText size={14} className={activeTab === 'brosur' ? 'text-emerald-600' : 'text-zinc-400'} />
-          <span>Daftar Brosur ({totalBrosurs.toLocaleString('id-ID')})</span>
-        </button>
-
-        {/* Tab 2: Koleksi Tematik */}
-        <button
-          onClick={() => handleTabChange('koleksi')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-            activeTab === 'koleksi'
-              ? 'bg-white text-emerald-800 font-bold shadow-2xs'
-              : 'text-zinc-500 hover:text-zinc-900'
-          }`}
-        >
-          <FolderArchive size={14} className={activeTab === 'koleksi' ? 'text-emerald-600' : 'text-zinc-400'} />
-          <span>Koleksi Tematik ({folders.length})</span>
-        </button>
-
-        {/* Tab 3: Kategori Tahun */}
-        <button
-          onClick={() => handleTabChange('tahun')}
-          className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-            activeTab === 'tahun'
-              ? 'bg-white text-emerald-800 font-bold shadow-2xs'
-              : 'text-zinc-500 hover:text-zinc-900'
-          }`}
-        >
-          <Calendar size={14} className={activeTab === 'tahun' ? 'text-emerald-600' : 'text-zinc-400'} />
-          <span>Kategori Tahun ({availableYears.length})</span>
-        </button>
-      </div>
-
       {/* ========================================================================= */}
       {/* TAB 1: DAFTAR BROSUR (LENGKAP DENGAN FILTER & PAGINASI) */}
       {/* ========================================================================= */}
@@ -1215,7 +1398,9 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
               <div>
                 <p className="text-[11px] text-zinc-500 font-medium">Total Brosur</p>
                 <p className="text-base sm:text-lg font-bold text-zinc-900 mt-0.5">
-                  {totalBrosurs.toLocaleString('id-ID')}
+                  {metadataLoading && globalTotalBrosurs === 0
+                    ? 'Memuat...'
+                    : (globalTotalBrosurs || totalBrosurs).toLocaleString('id-ID')}
                 </p>
               </div>
               <div className="w-8 h-8 rounded-xl bg-zinc-200/60 text-zinc-700 flex items-center justify-center shrink-0">
@@ -1242,10 +1427,16 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
                   )}
                 </div>
                 <p className="text-base sm:text-lg font-bold text-emerald-800 mt-0.5">
-                  {parsingStats.parsedBrosurIds.size.toLocaleString('id-ID')}{' '}
-                  <span className="text-[11px] font-normal text-emerald-600">
-                    ({parsingStats.totalHadist} hadits)
-                  </span>
+                  {metadataLoading && parsingStats.parsedBrosurIds.size === 0 ? (
+                    <span className="text-xs font-medium text-emerald-600">Memuat...</span>
+                  ) : (
+                    <>
+                      {parsingStats.parsedBrosurIds.size.toLocaleString('id-ID')}{' '}
+                      <span className="text-[11px] font-normal text-emerald-600">
+                        ({parsingStats.totalHadist.toLocaleString('id-ID')} hadits)
+                      </span>
+                    </>
+                  )}
                 </p>
               </div>
               <div className="w-8 h-8 rounded-xl bg-emerald-100/70 text-emerald-700 flex items-center justify-center shrink-0">
@@ -1272,7 +1463,9 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
                   )}
                 </div>
                 <p className="text-base sm:text-lg font-bold text-amber-800 mt-0.5">
-                  {Math.max(0, totalBrosurs - parsingStats.parsedBrosurIds.size).toLocaleString('id-ID')}
+                  {metadataLoading && globalTotalBrosurs === 0
+                    ? 'Memuat...'
+                    : Math.max(0, (globalTotalBrosurs || totalBrosurs) - parsingStats.parsedBrosurIds.size).toLocaleString('id-ID')}
                 </p>
               </div>
               <div className="w-8 h-8 rounded-xl bg-amber-100/70 text-amber-700 flex items-center justify-center shrink-0">
@@ -1437,251 +1630,271 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
             </div>
           )}
 
-          {/* LIST DATA BROSUR */}
-          {loading ? (
-            <div className="py-20 flex flex-col items-center justify-center gap-3">
-              <Loader2 className="animate-spin text-emerald-600" size={24} />
-              <p className="text-xs text-zinc-400 font-medium">Memuat data brosur...</p>
-            </div>
-          ) : brosurs.length === 0 ? (
-            <div className="text-center py-20 bg-[#FAFAFA] rounded-2xl border border-dashed border-zinc-200 p-6">
-              <FileText size={32} className="mx-auto text-zinc-300 mb-3" />
-              <h3 className="text-sm font-semibold text-zinc-800">Tidak ada brosur yang cocok</h3>
-              <p className="text-xs text-zinc-500 mt-1 max-w-sm mx-auto">
-                Silakan sesuaikan filter pencarian atau buat edisi brosur baru.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {brosurs.map((b) => {
-                const hadistCount = b.hadist_brosur?.length || 0;
-                const isParsed = hadistCount > 0;
-                const isDeleting = deletingId === b.id;
+          {/* TABEL DATA BROSUR (Gaya /dashboard/hadist/generate) */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    <th className="py-3 pl-4 pr-2 w-12 text-center">#</th>
+                    <th className="py-3 px-3 w-24">Tahun</th>
+                    <th className="py-3 px-3">Judul Brosur</th>
+                    <th className="py-3 px-3 w-48 hidden md:table-cell">Koleksi</th>
+                    <th className="py-3 px-3 w-28 text-center">Dalil</th>
+                    <th className="py-3 px-3 w-36 text-center">Status</th>
+                    <th className="py-3 px-3 w-36 hidden lg:table-cell">Waktu</th>
+                    <th className="py-3 pl-3 pr-4 w-44 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={8} className="py-12 text-center text-slate-400 font-medium">
+                        <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-emerald-600" />
+                        Memuat daftar brosur...
+                      </td>
+                    </tr>
+                  ) : brosurs.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-12 text-center text-slate-400">
+                        Tidak ada brosur yang cocok dengan filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    brosurs.map((b, idx) => {
+                      const rowNum = (currentPage - 1) * itemsPerPage + idx + 1;
+                      const hadistCount = parsingStats.hadistCountMap[b.id] ?? (b.hadist_brosur?.length || 0);
+                      const isParsed = hadistCount > 0;
+                      const isDeleting = deletingId === b.id;
 
-                return (
-                  <div
-                    key={b.id}
-                    className="p-3.5 sm:p-4 rounded-2xl bg-[#FAFAFA] hover:bg-white hover:border-zinc-200 border border-transparent transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 group shadow-2xs"
-                  >
-                    <div className="space-y-1.5 min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        {/* Badge Tahun Terbit (Klik untuk filter tahun) */}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (b.tahun) {
-                              setFilterTahun(b.tahun.toString());
-                              setCurrentPage(1);
-                              router.push(`/admin/data-brosur?tahun=${b.tahun}`);
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 text-[10px] font-bold text-zinc-600 hover:text-emerald-800 bg-white hover:bg-emerald-50 border border-zinc-200/80 hover:border-emerald-300 px-2 py-0.5 rounded-md shrink-0 transition cursor-pointer"
-                          title={b.tahun ? `Tahun ${b.tahun}. Klik untuk memfilter tahun ini.` : 'Tahun belum ditentukan'}
-                        >
-                          <Calendar size={10} className="text-zinc-400 shrink-0" />
-                          <span>{b.tahun || '—'}</span>
-                        </button>
+                      return (
+                        <tr key={b.id} className="hover:bg-slate-50/80 transition-colors group">
+                          <td className="py-3 pl-4 pr-2 text-center text-slate-400 font-mono text-[11px]">
+                            {rowNum}
+                          </td>
 
-                        {/* Badge Koleksi Tematik (Klik nama untuk filter, klik edit untuk ubah koleksi) */}
-                        {b.folders?.name ? (
-                          <div className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 shrink-0">
+                          <td className="py-3 px-3 whitespace-nowrap">
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (b.folder_id) {
-                                  setFilterFolder(b.folder_id);
+                              onClick={() => {
+                                if (b.tahun) {
+                                  setFilterTahun(b.tahun.toString());
                                   setCurrentPage(1);
-                                  router.push(`/admin/data-brosur?folder=${b.folder_id}`);
+                                  router.push(`/admin/data-brosur?tahun=${b.tahun}`);
                                 }
                               }}
-                              className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-800 hover:text-emerald-950 transition cursor-pointer"
-                              title={`Koleksi: ${b.folders.name}. Klik untuk memfilter koleksi ini.`}
+                              className="font-bold text-slate-700 hover:text-emerald-700 transition cursor-pointer"
+                              title={b.tahun ? `Filter tahun ${b.tahun}` : 'Tahun belum ditentukan'}
                             >
-                              <FolderArchive size={11} className="text-emerald-700 shrink-0" />
-                              <span>{b.folders.name}</span>
+                              {b.tahun || '—'}
                             </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleOpenQuickFolder(b);
-                              }}
-                              className="text-emerald-600 hover:text-emerald-900 p-0.5 rounded transition cursor-pointer"
-                              title="Ubah koleksi brosur ini"
+                          </td>
+
+                          <td className="py-3 px-3">
+                            <Link
+                              href={`/admin/data-brosur/edit/${b.id}`}
+                              prefetch={false}
+                              className="font-bold text-slate-900 hover:text-emerald-700 hover:underline line-clamp-1"
                             >
-                              <Edit2 size={9} />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenQuickFolder(b);
-                            }}
-                            className="inline-flex items-center gap-1 text-[10px] font-medium text-zinc-400 hover:text-emerald-700 bg-white hover:bg-emerald-50 border border-dashed border-zinc-300 hover:border-emerald-400 px-2 py-0.5 rounded-md shrink-0 transition cursor-pointer"
-                            title="Brosur ini belum memiliki koleksi. Klik untuk memilih koleksi."
-                          >
-                            <Plus size={10} />
-                            <span>Pilih Koleksi</span>
-                          </button>
-                        )}
-
-                        {isParsed ? (
-                          <Link
-                            href={`/admin/hadist?brosur_id=${b.id}`}
-                            className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-100/80 hover:bg-emerald-200/90 border border-emerald-300/70 px-2 py-0.5 rounded-md transition group/badge"
-                            title={`Sudah diparsing menjadi ${hadistCount} hadits di /admin/hadist. Klik untuk buka di Admin Hadist.`}
-                          >
-                            <CheckCircle2 size={11} className="text-emerald-700 shrink-0" />
-                            <span>Sudah Diparsing ({hadistCount} Hadits)</span>
-                            <ArrowUpRight size={10} className="text-emerald-600 opacity-60 group-hover/badge:opacity-100 transition" />
-                          </Link>
-                        ) : (
-                          <span
-                            className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200/80 px-2 py-0.5 rounded-md"
-                            title="Brosur ini belum memiliki data hadits yang diparsing di /admin/hadist"
-                          >
-                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
-                            <span>Belum Diparsing (0 Hadits)</span>
-                          </span>
-                        )}
-                      </div>
-
-                      <h3 className="text-xs sm:text-sm font-semibold text-zinc-900 group-hover:text-emerald-700 transition leading-snug line-clamp-2 sm:line-clamp-1">
-                        {b.judul || 'Tanpa Judul'}
-                      </h3>
-                    </div>
-
-                    <div className="flex items-center justify-end gap-1.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-zinc-200/50">
-                      {isParsed ? (
-                        <div className="flex items-center gap-1">
-                          <Link
-                            href={`/admin/hadist?brosur_id=${b.id}`}
-                            className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 hover:text-emerald-800 transition flex items-center gap-1.5 border border-emerald-200/60"
-                            title={`Buka & kelola ${hadistCount} hadits brosur ini di /admin/hadist`}
-                          >
-                            <BookOpen size={13} className="text-emerald-600 shrink-0" />
-                            <span className="text-[11px] font-bold">{hadistCount} Hadits</span>
-                          </Link>
-                          <button
-                            onClick={() => handleParseSingleBrosur(b.id, b.judul, true)}
-                            disabled={parsingBrosurId === b.id || isBatchParsing}
-                            className="p-1.5 rounded-xl text-zinc-400 hover:text-amber-700 hover:bg-amber-50 transition cursor-pointer"
-                            title="Parsing Ulang Hadits Brosur Ini"
-                          >
-                            {parsingBrosurId === b.id ? (
-                              <Loader2 size={13} className="animate-spin text-amber-600" />
-                            ) : (
-                              <RefreshCw size={13} />
+                              {b.judul || 'Tanpa Judul'}
+                            </Link>
+                            {b.slug && (
+                              <p className="text-[10px] font-mono text-slate-400 truncate max-w-xl mt-0.5">
+                                /{b.slug}
+                              </p>
                             )}
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => handleParseSingleBrosur(b.id, b.judul, false)}
-                          disabled={parsingBrosurId === b.id || isBatchParsing}
-                          className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200/70 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-2xs"
-                          title="Ekstrak & parsing otomatis hadits dari naskah brosur ini"
-                        >
-                          {parsingBrosurId === b.id ? (
-                            <>
-                              <Loader2 size={13} className="animate-spin text-amber-700" />
-                              <span className="text-[11px] font-bold">Memparsing...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Sparkles size={13} className="text-amber-600 shrink-0" />
-                              <span className="text-[11px] font-bold">Parsing Hadits</span>
-                            </>
-                          )}
-                        </button>
-                      )}
+                          </td>
 
-                      <Link
-                        href={`/bap/${b.tahun || '2026'}/${b.slug || b.id}`}
-                        target="_blank"
-                        className="px-2.5 py-1.5 rounded-xl text-xs font-medium text-zinc-500 hover:text-emerald-600 hover:bg-white transition flex items-center gap-1"
-                        title="Lihat Pratinjau Brosur"
-                      >
-                        <span className="text-[11px] sm:hidden">Buka</span>
-                        <ArrowUpRight size={14} />
-                      </Link>
+                          <td className="py-3 px-3 hidden md:table-cell">
+                            {b.folders?.name ? (
+                              <div className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 max-w-[170px]">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (b.folder_id) {
+                                      setFilterFolder(b.folder_id);
+                                      setCurrentPage(1);
+                                      router.push(`/admin/data-brosur?folder=${b.folder_id}`);
+                                    }
+                                  }}
+                                  className="text-[11px] font-medium text-slate-700 hover:text-emerald-700 truncate cursor-pointer"
+                                  title={`Filter koleksi ${b.folders.name}`}
+                                >
+                                  {b.folders.name}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenQuickFolder(b)}
+                                  className="text-slate-400 hover:text-emerald-700 p-0.5 transition cursor-pointer shrink-0"
+                                  title="Ubah koleksi"
+                                >
+                                  <Edit2 size={10} />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenQuickFolder(b)}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-emerald-700 bg-white border border-dashed border-slate-300 hover:border-emerald-400 px-2 py-0.5 rounded transition cursor-pointer"
+                              >
+                                <Plus size={10} />
+                                <span>Pilih Koleksi</span>
+                              </button>
+                            )}
+                          </td>
 
-                      <Link
-                        href={`/admin/data-brosur/edit/${b.id}`}
-                        className="px-2.5 py-1.5 rounded-xl text-xs font-medium text-zinc-500 hover:text-emerald-700 hover:bg-white transition flex items-center gap-1"
-                        title="Sunting Brosur"
-                      >
-                        <span className="text-[11px] sm:hidden">Edit</span>
-                        <Edit2 size={13} />
-                      </Link>
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            {hadistCount > 0 ? (
+                              <Link
+                                href={`/admin/hadist?brosur_id=${b.id}`}
+                                prefetch={false}
+                                className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-bold text-[11px] hover:bg-blue-100 transition"
+                              >
+                                {hadistCount} dalil
+                              </Link>
+                            ) : (
+                              <span className="text-slate-400 font-medium">0</span>
+                            )}
+                          </td>
 
-                      <button
-                        onClick={() => handleDeleteBrosur(b.id, b.judul)}
-                        disabled={isDeleting}
-                        className="p-1.5 sm:p-2 rounded-xl text-zinc-400 hover:text-red-600 hover:bg-white transition disabled:opacity-50 cursor-pointer"
-                        title="Hapus Brosur"
-                      >
-                        {isDeleting ? <Loader2 size={14} className="animate-spin text-red-500" /> : <Trash2 size={14} />}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            {isParsed ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 size={11} />
+                                <span>Ter-ekstrak</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                                <span>Belum Parsing</span>
+                              </span>
+                            )}
+                          </td>
 
-              {/* PAGINASI BROSUR */}
-              {(totalBrosurPages > 1 || totalBrosurs > 10) && (
-                <div className="mt-6 flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 sm:p-4 bg-[#FAFAFA] rounded-2xl border border-zinc-200/50">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="text-xs text-zinc-500 font-medium text-center sm:text-left">
-                      Halaman <span className="font-bold text-zinc-900">{currentPage}</span> dari <span className="font-bold text-zinc-900">{totalBrosurPages}</span> ({totalBrosurs} data)
-                    </span>
-                    <div className="flex items-center gap-1.5 text-xs text-zinc-500 font-medium sm:border-l sm:border-zinc-200 sm:pl-3">
-                      <span>Tampilkan:</span>
-                      <select
-                        value={itemsPerPage}
-                        onChange={(e) => { setItemsPerPage(Number(e.target.value)); setCurrentPage(1); }}
-                        className="bg-white border border-zinc-200/80 rounded-lg px-2 py-1 text-xs font-bold text-emerald-800 outline-none cursor-pointer"
-                      >
-                        <option value={10}>10</option>
-                        <option value={20}>20</option>
-                        <option value={50}>50</option>
-                        <option value={100}>100</option>
-                      </select>
-                      <span className="text-[11px] text-zinc-400">brosur</span>
-                    </div>
-                  </div>
+                          <td className="py-3 px-3 hidden lg:table-cell whitespace-nowrap">
+                            {(() => {
+                              const timeInfo = formatBrosurTime(b.created_at, b.updated_at);
+                              if (!timeInfo) return <span className="text-slate-300">—</span>;
+                              return (
+                                <div title={timeInfo.tooltip} className="leading-tight">
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide ${
+                                        timeInfo.isEdited
+                                          ? 'bg-amber-50 text-amber-700 border border-amber-200/80'
+                                          : 'bg-slate-100 text-slate-600'
+                                      }`}
+                                    >
+                                      {timeInfo.badge}
+                                    </span>
+                                    <span className="text-[11px] font-bold text-slate-700 font-mono">
+                                      {timeInfo.timeText}
+                                    </span>
+                                  </div>
+                                  <p className="text-[10px] text-slate-400 mt-0.5">
+                                    {timeInfo.dateText}
+                                  </p>
+                                </div>
+                              );
+                            })()}
+                          </td>
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                      disabled={currentPage === 1}
-                      className="px-2.5 sm:px-3 py-1.5 bg-white border border-zinc-200/70 rounded-lg text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed transition flex items-center gap-1 cursor-pointer"
-                    >
-                      <ChevronLeft size={14} />
-                      <span>Sebelumnya</span>
-                    </button>
-
-                    <div className="px-2.5 text-xs font-bold text-zinc-800">
-                      {currentPage}
-                    </div>
-
-                    <button
-                      onClick={() => setCurrentPage(p => Math.min(totalBrosurPages, p + 1))}
-                      disabled={currentPage === totalBrosurPages}
-                      className="px-2.5 sm:px-3 py-1.5 bg-white border border-zinc-200/70 rounded-lg text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed transition flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>Berikutnya</span>
-                      <ChevronRight size={14} />
-                    </button>
-                  </div>
-                </div>
-              )}
+                          <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleParseSingleBrosur(b.id, b.judul, isParsed)}
+                                disabled={parsingBrosurId === b.id || isBatchParsing}
+                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 hover:text-emerald-700 transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                title={isParsed ? 'Parsing ulang hadits' : 'Ekstrak hadits'}
+                              >
+                                {parsingBrosurId === b.id ? (
+                                  <Loader2 size={12} className="animate-spin text-amber-600" />
+                                ) : isParsed ? (
+                                  <RefreshCw size={12} />
+                                ) : (
+                                  <Sparkles size={12} className="text-amber-600" />
+                                )}
+                                <span className="hidden xl:inline">{isParsed ? 'Re-Parse' : 'Parse'}</span>
+                              </button>
+                              <Link
+                                href={`/bap/${b.tahun || '2026'}/${b.slug || b.id}`}
+                                prefetch={false}
+                                target="_blank"
+                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-emerald-700 transition"
+                                title="Lihat Pratinjau Publik"
+                              >
+                                <ArrowUpRight size={13} />
+                              </Link>
+                              <Link
+                                href={`/admin/data-brosur/edit/${b.id}`}
+                                prefetch={false}
+                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-emerald-700 transition"
+                                title="Edit Brosur"
+                              >
+                                <Edit2 size={13} />
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBrosur(b.id, b.judul)}
+                                disabled={isDeleting}
+                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-500 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 transition disabled:opacity-50 cursor-pointer"
+                                title="Hapus Brosur"
+                              >
+                                {isDeleting ? <Loader2 size={13} className="animate-spin text-rose-500" /> : <Trash2 size={13} />}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
-          )}
+
+            {/* Footer Pagination Brosur (Menyatu dalam Card Tabel) */}
+            {!loading && (totalBrosurPages > 1 || totalBrosurs > 0) && (
+              <div className="p-3.5 border-t border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
+                <div className="flex items-center gap-3">
+                  <span>
+                    Menampilkan <strong className="text-slate-700">{brosurs.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1}–{Math.min(currentPage * itemsPerPage, totalBrosurs)}</strong> dari <strong className="text-slate-700">{totalBrosurs.toLocaleString('id-ID')}</strong> brosur
+                  </span>
+                  <select
+                    value={itemsPerPage}
+                    onChange={(e) => { setItemsPerPage(Number(e.target.value)); setCurrentPage(1); }}
+                    className="bg-white border border-slate-200 rounded-md px-2 py-1 text-xs font-semibold text-slate-700 cursor-pointer"
+                  >
+                    <option value={10}>10 / hal</option>
+                    <option value={20}>20 / hal</option>
+                    <option value={50}>50 / hal</option>
+                    <option value={100}>100 / hal</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                    disabled={currentPage === 1}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition flex items-center gap-1 font-semibold cursor-pointer"
+                  >
+                    <ChevronLeft size={14} /> Prev
+                  </button>
+                  <span className="px-3 py-1.5 font-bold text-slate-700 bg-white border border-slate-200 rounded-lg">
+                    {currentPage} / {Math.max(1, totalBrosurPages)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCurrentPage(p => Math.min(totalBrosurPages, p + 1))}
+                    disabled={currentPage >= totalBrosurPages}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition flex items-center gap-1 font-semibold cursor-pointer"
+                  >
+                    Next <ChevronRight size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1719,236 +1932,219 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
             </button>
           </div>
 
-          {/* Grid Koleksi Tematik */}
-          {paginatedKoleksi.length === 0 ? (
-            <div className="text-center py-20 bg-[#FAFAFA] rounded-2xl border border-dashed border-zinc-200 p-6">
-              <FolderArchive size={32} className="mx-auto text-zinc-300 mb-3" />
-              <h3 className="text-sm font-semibold text-zinc-800">Koleksi tidak ditemukan</h3>
-              <p className="text-xs text-zinc-500 mt-1 max-w-sm mx-auto mb-4">
-                {searchKoleksi 
-                  ? `Tidak ada koleksi yang cocok dengan pencarian "${searchKoleksi}".` 
-                  : 'Belum ada koleksi tematik. Buat koleksi pertama Anda sekarang.'}
-              </p>
-              <button
-                onClick={handleOpenCreateFolder}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold transition"
-              >
-                <Plus size={14} />
-                <span>Tambah Koleksi Baru</span>
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3.5">
-              {paginatedKoleksi.map((f) => {
-                const count = folderCounts[f.id] || 0;
-                const isDeleting = deletingFolderId === f.id;
-                const isCurrentlyDisabled = disabledFolders.includes(f.slug) || disabledFolders.includes(f.id);
-                const isToggling = isTogglingFolderId === f.id;
+          {/* Tabel Koleksi Tematik (Gaya /dashboard/hadist/generate) */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    <th className="py-3 pl-4 pr-2 w-12 text-center">#</th>
+                    <th className="py-3 px-3">Nama Koleksi &amp; Slug</th>
+                    <th className="py-3 px-3 w-32 text-center">Status</th>
+                    <th className="py-3 px-3 w-48">Urutan Publik</th>
+                    <th className="py-3 px-3 w-32 text-center">Brosur</th>
+                    <th className="py-3 pl-3 pr-4 w-44 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {metadataLoading ? (
+                    <tr>
+                      <td colSpan={6} className="py-12 text-center text-slate-400 font-medium">
+                        <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-emerald-600" />
+                        Memuat koleksi tematik...
+                      </td>
+                    </tr>
+                  ) : paginatedKoleksi.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-12 text-center text-slate-400">
+                        {searchKoleksi
+                          ? `Tidak ada koleksi yang cocok dengan pencarian "${searchKoleksi}".`
+                          : 'Belum ada koleksi tematik.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    paginatedKoleksi.map((f, idx) => {
+                      const rowNum = (pageKoleksi - 1) * itemsPerKoleksiPage + idx + 1;
+                      const count = folderCounts[f.id] || 0;
+                      const isDeleting = deletingFolderId === f.id;
+                      const isCurrentlyDisabled = disabledFolders.includes(f.slug) || disabledFolders.includes(f.id);
+                      const isToggling = isTogglingFolderId === f.id;
 
-                return (
-                  <div
-                    key={f.id}
-                    className={`p-5 rounded-2xl bg-[#FAFAFA] hover:bg-white border transition-all shadow-2xs hover:shadow-xs flex flex-col justify-between group relative ${
-                      isCurrentlyDisabled ? 'border-zinc-200/50 opacity-90' : 'hover:border-emerald-300 border-zinc-200/50'
-                    }`}
+                      return (
+                        <tr
+                          key={f.id}
+                          className={`hover:bg-slate-50/80 transition-colors group ${isCurrentlyDisabled ? 'opacity-80' : ''}`}
+                        >
+                          <td className="py-3 pl-4 pr-2 text-center text-slate-400 font-mono text-[11px]">
+                            {rowNum}
+                          </td>
+
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-slate-900 group-hover:text-emerald-700 transition">
+                                {f.name}
+                              </span>
+                              <Link
+                                href={`/koleksi/${f.slug || f.id}`}
+                                prefetch={false}
+                                target="_blank"
+                                className={`text-[10px] font-mono inline-flex items-center gap-0.5 hover:underline ${
+                                  isCurrentlyDisabled ? 'text-slate-400 line-through' : 'text-emerald-700'
+                                }`}
+                              >
+                                <span>/{f.slug || f.id.slice(0, 8)}</span>
+                                <ArrowUpRight size={10} />
+                              </Link>
+                            </div>
+                            <p className="text-[11px] text-slate-400 line-clamp-1 mt-0.5">
+                              {f.description || 'Koleksi Arsip Tematik Brosur Ahad Pagi'}
+                            </p>
+                          </td>
+
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleFolderVisibility(f)}
+                              disabled={isToggling}
+                              className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full transition cursor-pointer border ${
+                                isCurrentlyDisabled
+                                  ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                                  : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                              }`}
+                            >
+                              {isToggling ? (
+                                <Loader2 size={11} className="animate-spin text-slate-500" />
+                              ) : isCurrentlyDisabled ? (
+                                <EyeOff size={11} className="text-rose-600" />
+                              ) : (
+                                <Eye size={11} className="text-emerald-700" />
+                              )}
+                              <span>{isCurrentlyDisabled ? 'Nonaktif' : 'Aktif'}</span>
+                            </button>
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              {isSavingSortFolderId === f.id && (
+                                <Loader2 size={12} className="animate-spin text-emerald-700 shrink-0" />
+                              )}
+                              <select
+                                value={resolveFolderSortMode(folderSortPrefs, f)}
+                                disabled={isSavingSortFolderId === f.id}
+                                onChange={(e) =>
+                                  persistFolderSortMode(f, e.target.value as FolderSortMode)
+                                }
+                                aria-label={`Urutan brosur untuk ${f.name}`}
+                                className="text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:border-emerald-300 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 cursor-pointer"
+                              >
+                                <option value="default">Default (Tahun Terbaru)</option>
+                                <option value="title_asc">By Judul: A → Z</option>
+                                <option value="title_desc">By Judul: Z → A</option>
+                              </select>
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const mode = resolveFolderSortMode(folderSortPrefs, f);
+                                setFilterFolder(f.id);
+                                setFilterTahun('');
+                                setSortBy(
+                                  mode === 'title_asc'
+                                    ? 'judul_asc'
+                                    : mode === 'title_desc'
+                                      ? 'judul_desc'
+                                      : 'tahun_desc'
+                                );
+                                setActiveTab('brosur');
+                                setCurrentPage(1);
+                                router.push(`/admin/data-brosur?folder=${f.id}`);
+                              }}
+                              className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 font-bold text-[11px] transition cursor-pointer"
+                            >
+                              {count} brosur
+                            </button>
+                          </td>
+
+                          <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <Link
+                                href={`/admin/data-brosur/new?folder=${f.id}`}
+                                prefetch={false}
+                                title={`Tambah brosur baru ke koleksi ${f.name}`}
+                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 hover:text-emerald-700 transition inline-flex items-center gap-1"
+                              >
+                                <Plus size={12} />
+                                <span>Brosur</span>
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditFolder(f)}
+                                title="Edit Koleksi"
+                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-emerald-700 transition cursor-pointer"
+                              >
+                                <Edit2 size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteFolder(f.id, f.name, count)}
+                                disabled={isDeleting}
+                                title="Hapus Koleksi"
+                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-500 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 transition disabled:opacity-40 cursor-pointer"
+                              >
+                                {isDeleting ? <Loader2 size={13} className="animate-spin text-rose-600" /> : <Trash2 size={13} />}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {!metadataLoading && filteredKoleksi.length > 0 && (
+              <div className="p-3.5 border-t border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
+                <span>
+                  Menampilkan <strong className="text-slate-700">{(pageKoleksi - 1) * itemsPerKoleksiPage + 1}–{Math.min(pageKoleksi * itemsPerKoleksiPage, filteredKoleksi.length)}</strong> dari <strong className="text-slate-700">{filteredKoleksi.length}</strong> koleksi
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPageKoleksi(p => Math.max(1, p - 1))}
+                    disabled={pageKoleksi === 1}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition flex items-center gap-1 font-semibold cursor-pointer"
                   >
-                    <div>
-                      <div className="flex items-center justify-between gap-3 mb-3">
-                        <div className="w-9 h-9 rounded-xl bg-white border border-zinc-200/60 text-emerald-700 flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
-                          <FolderArchive size={17} />
-                        </div>
-                        <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                          {/* Toggle Switch Status Enable / Disable */}
-                          <button
-                            type="button"
-                            onClick={() => handleToggleFolderVisibility(f)}
-                            disabled={isToggling}
-                            className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full transition cursor-pointer border ${
-                              isCurrentlyDisabled
-                                ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
-                                : 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                            }`}
-                            title={
-                              isCurrentlyDisabled
-                                ? `Status: Nonaktif (Koleksi ${f.name} disembunyikan dari publik). Klik untuk mengaktifkan.`
-                                : `Status: Aktif (Muncul di /koleksi/${f.slug} & Sidebar). Klik untuk menyembunyikan.`
-                            }
-                          >
-                            {isToggling ? (
-                              <Loader2 size={10} className="animate-spin text-zinc-500" />
-                            ) : isCurrentlyDisabled ? (
-                              <EyeOff size={11} className="text-rose-600" />
-                            ) : (
-                              <Eye size={11} className="text-emerald-700" />
-                            )}
-                            <span>{isCurrentlyDisabled ? 'Nonaktif' : 'Aktif'}</span>
-                          </button>
-
-                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-zinc-200/70 text-zinc-700">
-                            {count} Brosur
-                          </span>
-
-                          <div className="flex items-center gap-0.5">
-                            <button
-                              onClick={() => handleOpenEditFolder(f)}
-                              title="Edit Koleksi"
-                              className="p-1 text-zinc-400 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
-                            >
-                              <Edit2 size={13} />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteFolder(f.id, f.name, count)}
-                              disabled={isDeleting}
-                              title="Hapus Koleksi"
-                              className="p-1 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition disabled:opacity-40 cursor-pointer"
-                            >
-                              {isDeleting ? <Loader2 size={13} className="animate-spin text-rose-600" /> : <Trash2 size={13} />}
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 mb-1">
-                        <h4 className="font-bold text-sm text-zinc-900 group-hover:text-emerald-700 transition truncate">
-                          {f.name}
-                        </h4>
-                        {isCurrentlyDisabled && (
-                          <span className="text-[9px] font-semibold text-rose-600 bg-rose-50 border border-rose-200/60 px-1.5 py-0.2 rounded shrink-0">
-                            Hidden
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-zinc-400 line-clamp-2 min-h-[2rem]">
-                        {f.description || 'Koleksi Arsip Tematik Brosur Ahad Pagi'}
-                      </p>
-
-                      {/* Pengaturan Urutan Publik (Web & Flutter) */}
-                      <div className="mt-3 pt-2.5 border-t border-zinc-200/50 flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-600 shrink-0">
-                          <ArrowUpDown size={11} className="text-emerald-700" />
-                          <span>Urutan:</span>
-                        </span>
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {isSavingSortFolderId === f.id && (
-                            <Loader2 size={11} className="animate-spin text-emerald-700 shrink-0" />
-                          )}
-                          <select
-                            value={resolveFolderSortMode(folderSortPrefs, f)}
-                            disabled={isSavingSortFolderId === f.id}
-                            onChange={(e) =>
-                              persistFolderSortMode(f, e.target.value as FolderSortMode)
-                            }
-                            aria-label={`Urutan brosur untuk ${f.name}`}
-                            className="text-[11px] font-semibold text-zinc-700 bg-white border border-zinc-200/90 hover:border-emerald-300 rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 cursor-pointer truncate max-w-[175px]"
-                          >
-                            <option value="default">Default (Tahun Terbaru)</option>
-                            <option value="title_asc">By Judul: A → Z (Asc)</option>
-                            <option value="title_desc">By Judul: Z → A (Desc)</option>
-                          </select>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 mt-3 border-t border-zinc-200/50 flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const mode = resolveFolderSortMode(folderSortPrefs, f);
-                          setFilterFolder(f.id);
-                          setFilterTahun('');
-                          setSortBy(
-                            mode === 'title_asc'
-                              ? 'judul_asc'
-                              : mode === 'title_desc'
-                                ? 'judul_desc'
-                                : 'tahun_desc'
-                          );
-                          setActiveTab('brosur');
-                          setCurrentPage(1);
-                          router.push(`/admin/data-brosur?folder=${f.id}`);
-                        }}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-900 transition cursor-pointer"
-                        title={`Buka daftar ${count} brosur dalam koleksi ${f.name}`}
-                      >
-                        <span>Lihat Brosur ({count})</span>
-                        <ArrowUpRight size={13} />
-                      </button>
-
-                      <div className="flex items-center gap-2">
-                        <Link
-                          href={`/admin/data-brosur/new?folder=${f.id}`}
-                          title={`Tambah brosur baru ke koleksi ${f.name}`}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-emerald-700 hover:bg-emerald-50 px-2 py-1 rounded-md transition"
-                        >
-                          <Plus size={11} />
-                          <span>Brosur</span>
-                        </Link>
-
-                        <Link
-                          href={`/koleksi/${f.slug || f.id}`}
-                          target="_blank"
-                          className={`text-[10px] font-mono truncate max-w-[100px] flex items-center gap-0.5 hover:underline ${
-                            isCurrentlyDisabled ? 'text-zinc-400 line-through' : 'text-emerald-700'
-                          }`}
-                          title={
-                            isCurrentlyDisabled
-                              ? `URL: /koleksi/${f.slug} (Sedang Nonaktif / Disembunyikan)`
-                              : `Buka URL publik: /koleksi/${f.slug}`
-                          }
-                        >
-                          <span>/{f.slug || f.id.slice(0, 8)}</span>
-                          <ArrowUpRight size={10} />
-                        </Link>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* PAGINASI KOLEKSI */}
-          {totalKoleksiPages > 1 && (
-            <div className="mt-6 flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 sm:p-4 bg-[#FAFAFA] rounded-2xl border border-zinc-200/50">
-              <span className="text-xs text-zinc-500 font-medium">
-                Halaman <span className="font-bold text-zinc-900">{pageKoleksi}</span> dari <span className="font-bold text-zinc-900">{totalKoleksiPages}</span> ({filteredKoleksi.length} koleksi)
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => setPageKoleksi(p => Math.max(1, p - 1))}
-                  disabled={pageKoleksi === 1}
-                  className="px-3 py-1.5 bg-white border border-zinc-200/70 rounded-lg text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed transition flex items-center gap-1 cursor-pointer"
-                >
-                  <ChevronLeft size={14} />
-                  <span>Sebelumnya</span>
-                </button>
-
-                <div className="px-2.5 text-xs font-bold text-zinc-800">
-                  {pageKoleksi}
+                    <ChevronLeft size={14} /> Prev
+                  </button>
+                  <span className="px-3 py-1.5 font-bold text-slate-700 bg-white border border-slate-200 rounded-lg">
+                    {pageKoleksi} / {Math.max(1, totalKoleksiPages)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPageKoleksi(p => Math.min(totalKoleksiPages, p + 1))}
+                    disabled={pageKoleksi >= totalKoleksiPages}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition flex items-center gap-1 font-semibold cursor-pointer"
+                  >
+                    Next <ChevronRight size={14} />
+                  </button>
                 </div>
-
-                <button
-                  onClick={() => setPageKoleksi(p => Math.min(totalKoleksiPages, p + 1))}
-                  disabled={pageKoleksi === totalKoleksiPages}
-                  className="px-3 py-1.5 bg-white border border-zinc-200/70 rounded-lg text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed transition flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Berikutnya</span>
-                  <ChevronRight size={14} />
-                </button>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* TAB 3: KATEGORI TAHUN (TABULAR LISTVIEW + FILTER + PAGINASI) */}
+      {/* TAB 3: KATEGORI / TAHUN (LIST VIEW + SLUG + FILTER + PAGINASI) */}
       {/* ========================================================================= */}
       {activeTab === 'tahun' && (
-        <div className="space-y-5 animate-in fade-in duration-200">
+        <div className="space-y-4 animate-in fade-in duration-200">
           
-          {/* Header Filter Tahun & Tambah Tahun */}
+          {/* Header Filter Kategori/Tahun & Tambah */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-[#FAFAFA] p-3 rounded-2xl border border-zinc-200/50">
             <div className="flex items-center gap-3 flex-1">
               <div className="relative flex-1 max-w-md">
@@ -1956,14 +2152,21 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
                 <input
                   type="text"
                   value={searchTahun}
-                  onChange={(e) => { setSearchTahun(e.target.value); setPageTahun(1); }}
-                  placeholder="Cari tahun edisi brosur (misal: 2026, 2025)..."
+                  onChange={(e) => { setSearchTahun(e.target.value); updatePageTahun(1); }}
+                  placeholder="Cari tahun atau judul kategori (misal: 2026, Ramadhan)..."
                   className="w-full bg-white rounded-xl pl-9 pr-4 py-2.5 text-xs text-zinc-900 outline-none focus:ring-1 focus:ring-emerald-500 transition font-medium border border-zinc-200/70"
                 />
               </div>
 
-              <div className="hidden sm:block text-xs text-zinc-500 font-medium whitespace-nowrap">
-                Total <span className="font-bold text-zinc-800">{filteredTahun.length}</span> kategori tahun
+              <div className="hidden sm:flex items-center gap-2 text-xs text-zinc-500 font-medium whitespace-nowrap">
+                <span>
+                  Total <span className="font-bold text-zinc-800">{filteredTahun.length}</span> kategori/tahun
+                </span>
+                <span className="text-zinc-300">•</span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200/80 text-[11px] font-bold">
+                  <BookOpen size={12} className="text-emerald-700 shrink-0" />
+                  {metadataLoading ? 'Memuat...' : `${parsingStats.totalHadist.toLocaleString('id-ID')} hadits/ayat tertanam di DB`}
+                </span>
               </div>
             </div>
 
@@ -1972,132 +2175,273 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
               className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold shadow-xs hover:shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
             >
               <Plus size={15} />
-              <span>Tambah Tahun</span>
+              <span>Tambah Kategori / Tahun</span>
             </button>
           </div>
 
-          {/* Grid Kategori Tahun */}
-          {paginatedTahun.length === 0 ? (
-            <div className="text-center py-20 bg-[#FAFAFA] rounded-2xl border border-dashed border-zinc-200 p-6">
-              <Calendar size={32} className="mx-auto text-zinc-300 mb-3" />
-              <h3 className="text-sm font-semibold text-zinc-800">Tahun tidak ditemukan</h3>
-              <p className="text-xs text-zinc-500 mt-1 max-w-sm mx-auto mb-4">
-                {searchTahun 
-                  ? `Tidak ada edisi yang cocok dengan pencarian "${searchTahun}".`
-                  : 'Belum ada kategori tahun terdaftar.'}
-              </p>
-              <button
-                onClick={handleOpenCreateYear}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold transition cursor-pointer"
-              >
-                <Plus size={14} />
-                <span>Tambah Tahun Baru</span>
-              </button>
+          {/* Tabel Kategori / Tahun (Akurat, Persentase Parsing, Estimasi & Aksi Ringkas) */}
+          <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                    <th className="py-3 pl-4 pr-2 w-12 text-center">#</th>
+                    <th className="py-3 px-3">Kategori / Tahun</th>
+                    <th className="py-3 px-3 w-28 text-center">Total</th>
+                    <th className="py-3 px-3 w-36 text-center">Dalil Tertanam</th>
+                    <th className="py-3 px-3 w-56">Progress Parsing</th>
+                    <th className="py-3 px-3 w-44">Estimasi Parsing</th>
+                    <th className="py-3 pl-3 pr-4 w-36 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {metadataLoading ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-slate-400 font-medium">
+                        <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-emerald-600" />
+                        Memuat kategori &amp; tahun...
+                      </td>
+                    </tr>
+                  ) : paginatedTahun.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-slate-400">
+                        {searchTahun
+                          ? `Tidak ada kategori atau tahun yang cocok dengan pencarian "${searchTahun}".`
+                          : 'Belum ada kategori atau tahun terdaftar.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    paginatedTahun.map((year, idx) => {
+                      const rowNum = (pageTahun - 1) * itemsPerTahunPage + idx + 1;
+                      const count = yearCounts[year] || 0;
+                      const idsInYear = yearBrosurIdsMap[year] || [];
+                      const parsedCount = idsInYear.reduce(
+                        (acc, id) => (parsingStats.parsedBrosurIds.has(id) ? acc + 1 : acc),
+                        0
+                      );
+                      const totalDalil = idsInYear.reduce(
+                        (acc, id) => acc + (parsingStats.hadistCountMap[id] || 0),
+                        0
+                      );
+                      const unparsedCount = Math.max(0, count - parsedCount);
+                      const pct = count > 0 ? Math.round((parsedCount / count) * 100) : 0;
+                      const estSeconds = unparsedCount * 3; // ~3 detik/brosur DeepSeek AI
+                      const estLabel =
+                        estSeconds < 60
+                          ? `~${estSeconds} dtk`
+                          : estSeconds < 3600
+                            ? `~${Math.ceil(estSeconds / 60)} mnt`
+                            : `~${Math.floor(estSeconds / 3600)}j ${Math.ceil((estSeconds % 3600) / 60)}m`;
+                      const isNumericYear = /^\d{4}$/.test(year);
+                      const catSlug = buildCategorySlug(year);
+
+                      return (
+                        <tr key={year} className="hover:bg-slate-50/80 transition-colors group">
+                          <td className="py-3 pl-4 pr-2 text-center text-slate-400 font-mono text-[11px]">
+                            {rowNum}
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-slate-900 group-hover:text-emerald-700 transition">
+                                {isNumericYear ? `Tahun ${year}` : year}
+                              </span>
+                              <Link
+                                href={`/bap/${catSlug}`}
+                                prefetch={false}
+                                target="_blank"
+                                className="inline-flex items-center gap-0.5 font-mono text-[10px] text-slate-400 hover:text-emerald-700 hover:underline"
+                                title={`Buka halaman publik /bap/${catSlug}`}
+                              >
+                                <span>/bap/{catSlug}</span>
+                                <ArrowUpRight size={10} />
+                              </Link>
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {isNumericYear ? 'Edisi Tahunan' : 'Kategori Teks'}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            {count > 0 ? (
+                              <span className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 font-bold text-[11px]">
+                                {count} edisi
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 font-medium">0</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            {totalDalil > 0 ? (
+                              <Link
+                                href={`/admin/data-brosur/generate?tahun=${encodeURIComponent(year)}`}
+                                prefetch={false}
+                                className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-bold text-[11px] transition"
+                                title={`${totalDalil.toLocaleString('id-ID')} hadits/ayat tertanam di DB untuk ${year}`}
+                              >
+                                {totalDalil.toLocaleString('id-ID')} dalil
+                              </Link>
+                            ) : (
+                              <span className="text-slate-400 font-medium">0</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-3">
+                            {count === 0 ? (
+                              <span className="text-[11px] text-slate-400">—</span>
+                            ) : (
+                              <div className="space-y-1 max-w-[200px]">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span
+                                    className={`font-bold ${
+                                      pct === 100
+                                        ? 'text-emerald-700'
+                                        : pct > 0
+                                          ? 'text-slate-800'
+                                          : 'text-amber-700'
+                                    }`}
+                                  >
+                                    {pct}%
+                                  </span>
+                                  <span className="text-[10px] text-slate-500">
+                                    {parsedCount} sudah • {unparsedCount} belum
+                                  </span>
+                                </div>
+                                <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${
+                                      pct === 100
+                                        ? 'bg-emerald-500'
+                                        : pct > 0
+                                          ? 'bg-emerald-500/80'
+                                          : 'bg-amber-400/60'
+                                    }`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            {count === 0 ? (
+                              <span className="text-[11px] text-slate-400">—</span>
+                            ) : unparsedCount === 0 ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <CheckCircle2 size={11} />
+                                <span>Sudah Lengkap</span>
+                              </span>
+                            ) : (
+                              <div>
+                                <span
+                                  className="inline-flex items-center gap-1 font-bold text-amber-800 text-[11px]"
+                                  title="Estimasi durasi DeepSeek AI (~3 dtk/brosur). Mode Regex Lokal lebih cepat (<1 dtk/brosur)."
+                                >
+                                  <Sparkles size={11} className="text-amber-600 shrink-0" />
+                                  <span>{estLabel} (AI)</span>
+                                </span>
+                                <p className="text-[10px] text-slate-400">
+                                  {unparsedCount} brosur tersisa
+                                </p>
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFilterTahun(year);
+                                  setFilterFolder('');
+                                  setActiveTab('brosur');
+                                  setCurrentPage(1);
+                                  router.push(`/admin/data-brosur?tahun=${encodeURIComponent(year)}`);
+                                }}
+                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-emerald-700 transition cursor-pointer"
+                                title={`Lihat ${count} brosur di ${year}`}
+                              >
+                                <Eye size={13} />
+                              </button>
+
+                              {count > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setGenerateModalTarget({
+                                      year,
+                                      totalCount: count,
+                                      unparsedCount,
+                                    })
+                                  }
+                                  title={
+                                    unparsedCount > 0
+                                      ? `Ekstrak AI ${unparsedCount} brosur tersisa di ${year}`
+                                      : `Buka AI Generator untuk ${year}`
+                                  }
+                                  className={`p-1.5 rounded-lg border transition cursor-pointer ${
+                                    unparsedCount > 0
+                                      ? 'bg-amber-50 border-amber-200 text-amber-700 hover:bg-amber-100'
+                                      : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-emerald-700'
+                                  }`}
+                                >
+                                  <Sparkles size={13} />
+                                </button>
+                              )}
+
+                              <Link
+                                href={`/admin/data-brosur/new?tahun=${encodeURIComponent(year)}`}
+                                prefetch={false}
+                                title={`Tambah brosur baru ke ${year}`}
+                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-emerald-700 transition"
+                              >
+                                <Plus size={13} />
+                              </Link>
+
+                              {count === 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteYear(year)}
+                                  title="Hapus Kategori/Tahun Kosong"
+                                  className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-500 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 transition cursor-pointer"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
-              {paginatedTahun.map((year) => {
-                const count = yearCounts[year] || 0;
-                return (
-                  <div
-                    key={year}
-                    className="p-4 sm:p-5 rounded-2xl bg-[#FAFAFA] hover:bg-white hover:border-emerald-300 border border-zinc-200/50 transition-all shadow-2xs hover:shadow-xs flex flex-col justify-between group"
+
+            {!metadataLoading && filteredTahun.length > 0 && (
+              <div className="p-3.5 border-t border-slate-100 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-500">
+                <span>
+                  Menampilkan <strong className="text-slate-700">{(pageTahun - 1) * itemsPerTahunPage + 1}–{Math.min(pageTahun * itemsPerTahunPage, filteredTahun.length)}</strong> dari <strong className="text-slate-700">{filteredTahun.length}</strong> kategori/tahun
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => updatePageTahun(Math.max(1, pageTahun - 1))}
+                    disabled={pageTahun === 1}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition flex items-center gap-1 font-semibold cursor-pointer"
                   >
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-3">
-                        <div className="w-8 h-8 rounded-xl bg-white border border-zinc-200/60 text-emerald-700 flex items-center justify-center shrink-0 shadow-2xs group-hover:scale-105 transition-transform">
-                          <Calendar size={15} />
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            count > 0 ? 'bg-emerald-100/80 text-emerald-800' : 'bg-zinc-200/70 text-zinc-600'
-                          }`}>
-                            {count} Edisi
-                          </span>
-                          {count === 0 && (
-                            <button
-                              onClick={() => handleDeleteYear(year)}
-                              title="Hapus Kategori Tahun Kosong"
-                              className="p-1 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition cursor-pointer"
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <h4 className="font-bold text-base text-zinc-900 group-hover:text-emerald-700 transition truncate mb-0.5">
-                        Tahun {year}
-                      </h4>
-                      <p className="text-[11px] text-zinc-400">
-                        Arsip Brosur Ahad Pagi
-                      </p>
-                    </div>
-
-                    <div className="pt-3.5 mt-3.5 border-t border-zinc-200/50 flex items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFilterTahun(year.toString());
-                          setFilterFolder('');
-                          setActiveTab('brosur');
-                          setCurrentPage(1);
-                          router.push(`/admin/data-brosur?tahun=${year}`);
-                        }}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-900 transition cursor-pointer"
-                        title={`Buka daftar ${count} brosur tahun ${year}`}
-                      >
-                        <span>Lihat Brosur ({count})</span>
-                        <ArrowUpRight size={13} />
-                      </button>
-
-                      <Link
-                        href={`/admin/data-brosur/new?tahun=${year}`}
-                        title={`Tambah brosur baru tahun ${year}`}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-emerald-700 hover:bg-emerald-50 px-2 py-0.5 rounded-md transition"
-                      >
-                        <Plus size={11} />
-                        <span>Brosur</span>
-                      </Link>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* PAGINASI TAHUN */}
-          {totalTahunPages > 1 && (
-            <div className="mt-6 flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 sm:p-4 bg-[#FAFAFA] rounded-2xl border border-zinc-200/50">
-              <span className="text-xs text-zinc-500 font-medium">
-                Halaman <span className="font-bold text-zinc-900">{pageTahun}</span> dari <span className="font-bold text-zinc-900">{totalTahunPages}</span> ({filteredTahun.length} tahun)
-              </span>
-
-              <div className="flex items-center gap-1.5">
-                <button
-                  onClick={() => setPageTahun(p => Math.max(1, p - 1))}
-                  disabled={pageTahun === 1}
-                  className="px-3 py-1.5 bg-white border border-zinc-200/70 rounded-lg text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed transition flex items-center gap-1 cursor-pointer"
-                >
-                  <ChevronLeft size={14} />
-                  <span>Sebelumnya</span>
-                </button>
-
-                <div className="px-2.5 text-xs font-bold text-zinc-800">
-                  {pageTahun}
+                    <ChevronLeft size={14} /> Prev
+                  </button>
+                  <span className="px-3 py-1.5 font-bold text-slate-700 bg-white border border-slate-200 rounded-lg">
+                    {pageTahun} / {Math.max(1, totalTahunPages)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => updatePageTahun(Math.min(totalTahunPages, pageTahun + 1))}
+                    disabled={pageTahun >= totalTahunPages}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 transition flex items-center gap-1 font-semibold cursor-pointer"
+                  >
+                    Next <ChevronRight size={14} />
+                  </button>
                 </div>
-
-                <button
-                  onClick={() => setPageTahun(p => Math.min(totalTahunPages, p + 1))}
-                  disabled={pageTahun === totalTahunPages}
-                  className="px-3 py-1.5 bg-white border border-zinc-200/70 rounded-lg text-xs font-medium text-zinc-600 hover:bg-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed transition flex items-center gap-1 cursor-pointer"
-                >
-                  <span>Berikutnya</span>
-                  <ChevronRight size={14} />
-                </button>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
@@ -2279,10 +2623,10 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-zinc-900">
-                    Tambah Kategori Tahun
+                    Tambah Kategori / Tahun
                   </h3>
                   <p className="text-[11px] text-zinc-500">
-                    Edisi tahun baru untuk pengarsipan brosur
+                    Bisa berupa angka tahun atau judul kategori teks
                   </p>
                 </div>
               </div>
@@ -2306,20 +2650,23 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
 
               <div>
                 <label className="block text-xs font-bold text-zinc-700 mb-1.5">
-                  Tahun Edisi <span className="text-rose-500">*</span>
+                  Tahun atau Judul Kategori <span className="text-rose-500">*</span>
                 </label>
                 <input
-                  type="number"
+                  type="text"
                   required
-                  min={1950}
-                  max={2100}
                   value={newYearInput}
                   onChange={(e) => setNewYearInput(e.target.value)}
-                  placeholder="Misal: 2027"
-                  className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 transition font-mono font-medium"
+                  placeholder="Misal: 2027 atau Kajian Ramadhan"
+                  className="w-full px-3.5 py-2.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 transition font-medium"
                 />
+                {newYearInput.trim() && (
+                  <p className="text-[11px] text-emerald-700 mt-1.5 font-mono bg-emerald-50/70 px-2.5 py-1 rounded-lg">
+                    Slug URL: /bap/{buildCategorySlug(newYearInput)}
+                  </p>
+                )}
                 <p className="text-[10px] text-zinc-400 mt-1">
-                  Masukkan 4 digit tahun (contoh: 2026, 2027). Tahun ini akan muncul sebagai kategori brosur.
+                  Masukkan 4 digit tahun (contoh: 2026) atau judul kategori bebas (contoh: Kajian Ramadhan).
                 </p>
               </div>
 
@@ -2344,7 +2691,7 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
                       <span>Menyimpan...</span>
                     </>
                   ) : (
-                    <span>Simpan Tahun</span>
+                    <span>Simpan</span>
                   )}
                 </button>
               </div>
@@ -2474,6 +2821,19 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
         </div>
       )}
 
+      {generateModalTarget && (
+        <CategoryGeneratePipModal
+          year={generateModalTarget.year}
+          totalCount={generateModalTarget.totalCount}
+          unparsedCount={generateModalTarget.unparsedCount}
+          parsedIds={parsingStats.parsedBrosurIds}
+          onClose={() => setGenerateModalTarget(null)}
+          onCompleted={() => {
+            fetchCounts();
+            fetchParsingStats();
+          }}
+        />
+      )}
     </div>
   );
 }

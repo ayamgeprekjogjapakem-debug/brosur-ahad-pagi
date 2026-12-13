@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/utils/supabase/server';
 import { sendPushNotification, FcmPayload } from '@/utils/fcm';
+import { mapErrorToAdminFeedback } from '@/utils/friendlyError';
 
 export async function POST(request: Request) {
   try {
@@ -8,7 +9,8 @@ export async function POST(request: Request) {
     const { data: { user }, error: authError } = await supabase.auth.getUser();
 
     if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized: Harap login terlebih dahulu' }, { status: 401 });
+      const fb = mapErrorToAdminFeedback(401);
+      return NextResponse.json({ error: fb.userMessage, adminNote: fb.adminNote }, { status: 401 });
     }
 
     // Cek role user (admin atau super-admin)
@@ -23,7 +25,8 @@ export async function POST(request: Request) {
     const senderName = profile?.name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'Admin';
 
     if (!isUserActive || (userRole !== 'super-admin' && userRole !== 'admin')) {
-      return NextResponse.json({ error: 'Forbidden: Hanya Admin dan Super Admin yang dapat mengirim notifikasi' }, { status: 403 });
+      const fb = mapErrorToAdminFeedback(403);
+      return NextResponse.json({ error: fb.userMessage, adminNote: fb.adminNote }, { status: 403 });
     }
 
     const body = await request.json();
@@ -40,7 +43,8 @@ export async function POST(request: Request) {
     } = body;
 
     if (!title || !messageBody) {
-      return NextResponse.json({ error: 'Judul dan isi notifikasi wajib diisi' }, { status: 400 });
+      const fb = mapErrorToAdminFeedback(400);
+      return NextResponse.json({ error: fb.userMessage, adminNote: fb.adminNote }, { status: 400 });
     }
 
     const payload: FcmPayload = {
@@ -85,9 +89,11 @@ export async function POST(request: Request) {
     }
 
     if (!result.success) {
+      const fb = mapErrorToAdminFeedback(result.error || 500, 'Pengiriman FCM');
       return NextResponse.json({
         success: false,
-        error: result.error || 'Gagal mengirim notifikasi ke FCM',
+        error: fb.userMessage,
+        adminNote: fb.adminNote,
       }, { status: 500 });
     }
 

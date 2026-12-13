@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { User, LogOut, ShieldCheck, ChevronDown, Bell, Sparkles, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { createClient } from '@/utils/supabase/client';
@@ -22,7 +22,7 @@ export default function DashboardHeader({ email: initialEmail, role: initialRole
   const [role, setRole] = useState(initialRole || 'admin');
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isSidebarMinimized, setIsSidebarMinimized] = useState(false);
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   useEffect(() => {
     const saved = localStorage.getItem('dashboard_sidebar_minimized');

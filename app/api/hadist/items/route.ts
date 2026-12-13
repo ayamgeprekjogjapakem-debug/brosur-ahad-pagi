@@ -3,7 +3,7 @@ import { createClient } from '@/utils/supabase/server';
 import { createAdminClient } from '@/utils/supabase/admin';
 import { computeContentHash } from '@/utils/contentHash';
 import { resolveOpenAiCompatibleTarget } from '@/utils/aiProvider';
-import { resolveKitabFromRawi } from '@/utils/kitabCatalog';
+import { KITAB_CATALOG, resolveKitabFromRawi } from '@/utils/kitabCatalog';
 import { getOrSetCachedValue, invalidateHadistCaches, PUBLIC_CACHE_HEADERS } from '@/utils/hadistCache';
 import {
   expandSearchTerms,
@@ -59,7 +59,11 @@ function buildTokenOrCondition(tokenOrVariants: string[]): string {
       `terjemahan.ilike.%${safeTerm}%`,
       `perawi_sumber.ilike.%${safeTerm}%`,
       `rawi_kitab.ilike.%${safeTerm}%`,
-      `rawi_teratas.ilike.%${safeTerm}%`
+      `rawi_teratas.ilike.%${safeTerm}%`,
+      `catatan.ilike.%${safeTerm}%`,
+      `nama_surat.ilike.%${safeTerm}%`,
+      `no_hadist.ilike.%${safeTerm}%`,
+      `no_ayat.ilike.%${safeTerm}%`
     );
   }
   return conds.join(',');
@@ -644,12 +648,27 @@ export async function GET(request: NextRequest) {
       }
 
       if (rawiKitab && rawiKitab !== 'all') {
-        if (rawiKitab === 'tidak-dikenal') {
+        const rkLow = rawiKitab.trim().toLowerCase();
+        if (rkLow === 'tidak-dikenal' || rkLow.includes('tidak dikenal') || rkLow.includes('belum teridentifikasi')) {
           q = q.or('rawi_kitab.is.null,rawi_kitab.eq.,rawi_kitab.eq.-,rawi_kitab.ilike.%tidak dikenal%');
-        } else if (rawiKitab === 'al-quran' || rawiKitab === 'quran') {
+        } else if (rkLow === 'al-quran' || rkLow === 'quran' || rkLow.includes('qur')) {
           q = q.or('sumber_jenis.eq.quran,rawi_kitab.ilike.%qur%,perawi_sumber.ilike.qs%');
         } else {
-          q = q.or(`rawi_kitab.ilike.%${rawiKitab}%,rawi_teratas.ilike.%${rawiKitab}%`);
+          const catalogMatch = KITAB_CATALOG.find(
+            (k) =>
+              k.id === rkLow ||
+              k.nama.toLowerCase() === rkLow ||
+              k.title.toLowerCase() === rkLow ||
+              k.aliases.some((a) => rkLow.includes(a))
+          );
+          if (catalogMatch) {
+            const aliasConds = catalogMatch.aliases
+              .map((a) => `rawi_kitab.ilike.%${a}%,rawi_teratas.ilike.%${a}%`)
+              .join(',');
+            q = q.or(aliasConds);
+          } else {
+            q = q.or(`rawi_kitab.ilike.%${rawiKitab}%,rawi_teratas.ilike.%${rawiKitab}%`);
+          }
         }
       }
 
@@ -1277,6 +1296,7 @@ export async function DELETE(request: NextRequest) {
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
+      invalidateHadistCaches();
       return NextResponse.json({ success: true, message: 'Semua hadist berhasil dihapus (Reset All).' });
     }
 
@@ -1289,6 +1309,7 @@ export async function DELETE(request: NextRequest) {
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
+      invalidateHadistCaches();
       return NextResponse.json({ success: true, message: 'Semua draft hadist mentah berhasil dihapus.' });
     }
 

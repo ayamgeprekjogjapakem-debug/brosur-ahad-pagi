@@ -1,5 +1,6 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/utils/supabase/admin';
+import { getOrSetCachedValue } from '@/utils/hadistCache';
 
 interface SahabatMeta {
   canonical: string;
@@ -150,99 +151,128 @@ function normalizeSahabat(rawName: string): { key: string; meta: SahabatMeta } {
   };
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    const supabase = createAdminClient();
+    const { searchParams } = new URL(request.url);
+    const isSummary = searchParams.get('summary') === '1';
+    const fresh = searchParams.get('fresh') === '1';
+    const cacheKey = isSummary ? 'api:hadist:sahabat:summary:v1' : 'api:hadist:sahabat:full:v1';
 
-    const { data: hadistRows, error } = await supabase
-      .from('hadist_brosur')
-      .select('id, brosur_id, rawi_teratas, rawi_kitab, perawi_sumber, kutipan_arab, terjemahan, status_hadist, created_at')
-      .order('created_at', { ascending: false });
+    const payload = await getOrSetCachedValue(
+      cacheKey,
+      fresh ? 0 : 5 * 60 * 1000,
+      async () => {
+        const supabase = createAdminClient();
 
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
-    }
+        const selectCols = isSummary
+          ? 'id, rawi_teratas, rawi_kitab, perawi_sumber, terjemahan'
+          : 'id, brosur_id, rawi_teratas, rawi_kitab, perawi_sumber, kutipan_arab, terjemahan, status_hadist, created_at';
 
-    // Ambil judul & tahun brosur terkait untuk tampilan detail
-    const brosurIds = Array.from(new Set((hadistRows || []).map((r: any) => r.brosur_id).filter(Boolean)));
-    const brosurMap = new Map<string, any>();
-    if (brosurIds.length > 0) {
-      const { data: brosurs } = await supabase
-        .from('brosur')
-        .select('id, judul, tahun, slug')
-        .in('id', brosurIds);
-      (brosurs || []).forEach((b: any) => brosurMap.set(b.id, b));
-    }
+        const { data: hadistRows, error } = await supabase
+          .from('hadist_brosur')
+          .select(selectCols)
+          .order('created_at', { ascending: false });
 
-    const grouped = new Map<
-      string,
-      {
-        id: string;
-        nama: string;
-        title: string;
-        desc: string;
-        riwayat: number;
-        items: any[];
+        if (error) {
+          throw new Error(error.message);
+        }
+
+        const brosurMap = new Map<string, any>();
+        if (!isSummary) {
+          const brosurIds = Array.from(new Set((hadistRows || []).map((r: any) => r.brosur_id).filter(Boolean)));
+          if (brosurIds.length > 0) {
+            const { data: brosurs } = await supabase
+              .from('brosur')
+              .select('id, judul, tahun, slug')
+              .in('id', brosurIds);
+            (brosurs || []).forEach((b: any) => brosurMap.set(b.id, b));
+          }
+        }
+
+        const grouped = new Map<
+          string,
+          {
+            id: string;
+            nama: string;
+            title: string;
+            desc: string;
+            riwayat: number;
+            items: any[];
+            itemIds: string[];
+          }
+        >();
+
+        let totalHadist = 0;
+
+        for (const row of (hadistRows as any[]) || []) {
+          const rkLower = (row.rawi_kitab || '').toLowerCase();
+          const psLower = (row.perawi_sumber || '').toLowerCase();
+          if (rkLower.includes("qur'an") || rkLower.includes('quran') || psLower.startsWith('qs')) {
+            continue;
+          }
+
+          totalHadist++;
+
+          const rawFromCol = (row.rawi_teratas || '').trim();
+          const rawCandidate =
+            rawFromCol && rawFromCol.length >= 3 && !rawFromCol.toLowerCase().includes('kakek')
+              ? rawFromCol
+              : extractSahabatFromTerjemahan(row.terjemahan || '') || rawFromCol;
+
+          if (!rawCandidate) continue;
+
+          const { key, meta } = normalizeSahabat(rawCandidate);
+          if (!key) continue;
+
+          if (!grouped.has(key)) {
+            grouped.set(key, {
+              id: key.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
+              nama: meta.canonical,
+              title: meta.title,
+              desc: meta.desc,
+              riwayat: 0,
+              items: [],
+              itemIds: [],
+            });
+          }
+
+          const entry = grouped.get(key)!;
+          entry.riwayat++;
+          if (isSummary) {
+            entry.itemIds.push(row.id);
+          } else {
+            entry.items.push({
+              id: row.id,
+              brosur_id: row.brosur_id,
+              brosur: brosurMap.get(row.brosur_id) || null,
+              rawi_kitab: row.rawi_kitab,
+              perawi_sumber: row.perawi_sumber,
+              rawi_teratas: row.rawi_teratas || key,
+              kutipan_arab: row.kutipan_arab,
+              terjemahan: row.terjemahan,
+              status_hadist: row.status_hadist,
+            });
+          }
+        }
+
+        const sahabatList = Array.from(grouped.values())
+          .sort((a, b) => b.riwayat - a.riwayat)
+          .map((s) =>
+            isSummary
+              ? { id: s.id, nama: s.nama, riwayat: s.riwayat, itemIds: s.itemIds }
+              : { id: s.id, nama: s.nama, title: s.title, desc: s.desc, riwayat: s.riwayat, items: s.items }
+          );
+
+        return {
+          success: true,
+          total_hadist_extracted: totalHadist,
+          total_sahabat: sahabatList.length,
+          sahabat: sahabatList,
+        };
       }
-    >();
+    );
 
-    let totalHadist = 0;
-
-    for (const row of hadistRows || []) {
-      // Abaikan ayat Al-Qur'an dari daftar Sahabat Nabi
-      const rkLower = (row.rawi_kitab || '').toLowerCase();
-      const psLower = (row.perawi_sumber || '').toLowerCase();
-      if (rkLower.includes("qur'an") || rkLower.includes('quran') || psLower.startsWith('qs')) {
-        continue;
-      }
-
-      totalHadist++;
-
-      const rawFromCol = (row.rawi_teratas || '').trim();
-      const rawCandidate =
-        rawFromCol && rawFromCol.length >= 3 && !rawFromCol.toLowerCase().includes('kakek')
-          ? rawFromCol
-          : extractSahabatFromTerjemahan(row.terjemahan || '') || rawFromCol;
-
-      if (!rawCandidate) continue;
-
-      const { key, meta } = normalizeSahabat(rawCandidate);
-      if (!key) continue;
-
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          id: key.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
-          nama: meta.canonical,
-          title: meta.title,
-          desc: meta.desc,
-          riwayat: 0,
-          items: [],
-        });
-      }
-
-      const entry = grouped.get(key)!;
-      entry.riwayat++;
-      entry.items.push({
-        id: row.id,
-        brosur_id: row.brosur_id,
-        brosur: brosurMap.get(row.brosur_id) || null,
-        rawi_kitab: row.rawi_kitab,
-        perawi_sumber: row.perawi_sumber,
-        rawi_teratas: row.rawi_teratas || key,
-        kutipan_arab: row.kutipan_arab,
-        terjemahan: row.terjemahan,
-        status_hadist: row.status_hadist,
-      });
-    }
-
-    const sahabatList = Array.from(grouped.values()).sort((a, b) => b.riwayat - a.riwayat);
-
-    return NextResponse.json({
-      success: true,
-      total_hadist_extracted: totalHadist,
-      total_sahabat: sahabatList.length,
-      sahabat: sahabatList,
-    });
+    return NextResponse.json(payload);
   } catch (err: any) {
     console.error('Error GET /api/hadist/sahabat:', err);
     return NextResponse.json({ error: err.message || 'Internal Server Error' }, { status: 500 });

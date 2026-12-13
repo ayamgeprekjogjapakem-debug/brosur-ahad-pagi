@@ -1,17 +1,30 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { createClient } from '@/utils/supabase/client';
 import {
   Search, LayoutDashboard, Download, Plus, Layers, TrendingUp, BookMarked,
-  BookOpenCheck, ShieldCheck, BarChart3, ChevronRight, PieChart as PieChartIcon,
+  BookOpenCheck, ShieldCheck,
   Clock, Filter, CheckCircle, Check, Eye, Edit3
 } from 'lucide-react';
-import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-  PieChart, Pie, Cell
-} from 'recharts';
 import { sendHadistSyncPushNotification } from '@/utils/hadistPushNotif';
+
+const HadistDashboardCharts = dynamic(
+  () => import('./components/HadistDashboardCharts'),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200/70 shadow-sm h-96 animate-pulse" />
+        <div className="bg-white p-6 rounded-2xl border border-slate-200/70 shadow-sm h-96 animate-pulse" />
+      </div>
+    ),
+  }
+);
+
+const DASH_SUMMARY_CACHE_KEY = 'hadist_dash_summary_v1';
+const DASH_SUMMARY_TTL_MS = 60_000;
 
 export default function AnalisisHadistPage() {
   const [hadistItems, setHadistItems] = useState<any[]>([]);
@@ -31,7 +44,7 @@ export default function AnalisisHadistPage() {
   const [viewItem, setViewItem] = useState<any>(null);
   const itemsPerPage = 15;
 
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -80,11 +93,33 @@ export default function AnalisisHadistPage() {
 
   const fetchDashboardSummary = async (fresh = false) => {
     try {
+      if (!fresh && typeof window !== 'undefined') {
+        try {
+          const cachedRaw = sessionStorage.getItem(DASH_SUMMARY_CACHE_KEY);
+          if (cachedRaw) {
+            const cached = JSON.parse(cachedRaw);
+            if (cached?.ts && Date.now() - cached.ts < DASH_SUMMARY_TTL_MS && cached?.data) {
+              setDashSummary(cached.data);
+              setSummaryLoading(false);
+              return;
+            }
+          }
+        } catch (_) {}
+      }
+
       setSummaryLoading(true);
       const res = await fetch(`/api/hadist/items?summary_only=dashboard${fresh ? '&fresh=1' : ''}`);
       const data = await res.json();
       if (res.ok && data.success) {
         setDashSummary(data);
+        if (typeof window !== 'undefined') {
+          try {
+            sessionStorage.setItem(
+              DASH_SUMMARY_CACHE_KEY,
+              JSON.stringify({ ts: Date.now(), data })
+            );
+          } catch (_) {}
+        }
       }
     } catch (e) {
       console.error('Error fetching dashboard summary:', e);
@@ -176,24 +211,6 @@ export default function AnalisisHadistPage() {
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">Data Analysis Dashboard</h1>
             <p className="text-sm text-slate-500 mt-1">Pantau distribusi, statistik kutipan, status verifikasi sanad, dan kelola arsip teks secara terpusat.</p>
-          </div>
-
-          {/* Quick Action Buttons */}
-          <div className="flex items-center gap-2.5 shrink-0 relative z-10">
-            <button 
-              onClick={handleResetSemuaHadist}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl hover:bg-rose-100 shadow-sm transition"
-            >
-              Reset Database
-            </button>
-            <button className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 shadow-sm transition">
-              <Download className="w-3.5 h-3.5 text-slate-500" />
-              Export Laporan
-            </button>
-            <button className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-sm shadow-emerald-600/30 transition">
-              <Plus className="w-4 h-4" />
-              Tambah Hadist/Dalil
-            </button>
           </div>
         </div>
 
@@ -292,94 +309,13 @@ export default function AnalisisHadistPage() {
         </div>
 
         {/* CHARTS */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          
-          {/* Left: Distribution Bar Chart (Col-span 2) */}
-          <div className="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200/70 shadow-sm flex flex-col justify-between">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-slate-100">
-              <div>
-                <div className="flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-emerald-600" />
-                  <h3 className="font-bold text-slate-900 text-sm">Distribusi Hadist per Kitab</h3>
-                </div>
-                <p className="text-xs text-slate-400 mt-0.5">Jumlah koleksi per kutubus sittah dan kitab mu'tabaroh</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <select 
-                  value={filterRawiItem}
-                  onChange={(e) => setFilterRawiItem(e.target.value)}
-                  className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-600 font-medium focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                >
-                  <option value="all">Semua Koleksi</option>
-                  <option value="Muslim">HR. Muslim</option>
-                  <option value="Bukhari">HR. Bukhari</option>
-                  <option value="Tirmidzi">HR. Tirmidzi</option>
-                </select>
-              </div>
-            </div>
-            
-            <div className="pt-4 h-72 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData.barData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#64748b', fontWeight: 500, fontFamily: 'Plus Jakarta Sans' }} />
-                  <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 10, fill: '#94a3b8', fontFamily: 'Plus Jakarta Sans' }} />
-                  <Tooltip cursor={{ fill: '#f8fafc' }} contentStyle={{ borderRadius: '8px', border: 'none', backgroundColor: '#0f172a', color: '#fff', fontSize: '11px', fontWeight: 'bold' }} />
-                  <Bar dataKey="total" radius={[8, 8, 8, 8]} barSize={28}>
-                    {chartData.barData.map((entry: any, index: number) => {
-                      const colors = ['#059669', '#0d9488', '#0284c7', '#6366f1', '#8b5cf6', '#ec4899', '#f59e0b'];
-                      return <Cell key={`cell-${index}`} fill={colors[index % colors.length]} />;
-                    })}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-
-            <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-              <span>Total Data Kitab: <b className="text-slate-700">{chartData.hadistCount} Hadist</b></span>
-              <a href="/dashboard/hadist/rijal" className="text-emerald-600 font-semibold hover:underline inline-flex items-center gap-1">
-                Lihat Rincian Sanad <ChevronRight className="w-3.5 h-3.5" />
-              </a>
-            </div>
-          </div>
-
-          {/* Right: Source Composition Doughnut Chart */}
-          <div className="bg-white p-6 rounded-2xl border border-slate-200/70 shadow-sm flex flex-col justify-between">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-100">
-              <div className="flex items-center gap-2">
-                <PieChartIcon className="w-4 h-4 text-emerald-600" />
-                <h3 className="font-bold text-slate-900 text-sm">Komposisi Sumber</h3>
-              </div>
-              <span className="text-[11px] font-semibold text-slate-400 bg-slate-100 px-2 py-0.5 rounded">All-Time</span>
-            </div>
-
-            <div className="pt-4 h-56 relative flex items-center justify-center">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie data={chartData.pieData} innerRadius="72%" outerRadius="90%" paddingAngle={2} dataKey="value" stroke="none">
-                    {chartData.pieData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip contentStyle={{ borderRadius: '8px', border: 'none', backgroundColor: '#0f172a', color: '#fff', fontSize: '12px' }} />
-                </PieChart>
-              </ResponsiveContainer>
-              {/* Optional: Add a label in the center of the donut here if needed */}
-            </div>
-
-            <div className="space-y-2 mt-4 pt-3 border-t border-slate-100 text-xs">
-              {chartData.pieData.map((entry, index) => (
-                <div key={index} className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: entry.color }}></span>
-                    <span className="text-slate-600">{entry.name}</span>
-                  </div>
-                  <span className="font-bold text-slate-800">{entry.value}%</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
+        <HadistDashboardCharts
+          barData={chartData.barData}
+          pieData={chartData.pieData}
+          hadistCount={chartData.hadistCount}
+          filterRawiItem={filterRawiItem}
+          onChangeFilterRawi={setFilterRawiItem}
+        />
 
         {/* DATA TABLE SECTION */}
         <div className="bg-white rounded-2xl border border-slate-200/70 shadow-sm overflow-hidden">

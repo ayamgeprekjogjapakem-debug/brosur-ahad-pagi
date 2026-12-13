@@ -4,6 +4,7 @@ import "./globals.css";
 import { SettingsProvider } from "./SettingsContext";
 import AnalyticsTracker from "./AnalyticsTracker";
 import NetworkStatus from "./components/NetworkStatus";
+import GlobalSnackbarHost from "./components/GlobalSnackbarHost";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 const amiri = Amiri({ weight: ["400", "700"], subsets: ["arabic"], variable: "--font-amiri" });
@@ -52,6 +53,7 @@ export default async function RootLayout({
       <body className={`min-h-full print:min-h-0 print:h-auto flex flex-col font-sans bg-zinc-50 text-zinc-900 ${amiri.variable} ${notoNaskh.variable} ${scheherazade.variable}`} suppressHydrationWarning>
         <AnalyticsTracker />
         <NetworkStatus />
+        <GlobalSnackbarHost />
         <SettingsProvider>
           {children}
         </SettingsProvider>

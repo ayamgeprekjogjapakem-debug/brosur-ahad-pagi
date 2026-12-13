@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createClient } from '@/utils/supabase/client';
 import { 
   Sparkles, Search, Plus, Trash2, Key, Settings2, FileText, 
@@ -9,7 +9,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 
 export default function AiKajianPage() {
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
 
   // Tab State
   const [activeTab, setActiveTab] = useState<'generator' | 'saved'>('generator');

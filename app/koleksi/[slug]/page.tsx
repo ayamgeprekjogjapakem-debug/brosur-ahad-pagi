@@ -130,15 +130,25 @@ export default async function KoleksiSlugPage({
     );
   }
 
-  // Ambil daftar brosur dalam koleksi ini lalu urutkan sesuai pengaturan admin (default / title_asc / title_desc)
-  const { data: brosurList } = await supabase
-    .from('brosur')
-    .select('id, judul, slug, tahun, created_at')
-    .eq('folder_id', folder.id)
-    .order('tahun', { ascending: false })
-    .order('judul', { ascending: true });
+  // Ambil seluruh daftar brosur dalam koleksi ini (full pagination > 1.000 baris)
+  const brosurList: any[] = [];
+  let from = 0;
+  const step = 1000;
+  while (true) {
+    const { data, error } = await supabase
+      .from('brosur')
+      .select('id, judul, slug, tahun, created_at')
+      .eq('folder_id', folder.id)
+      .order('tahun', { ascending: false })
+      .order('judul', { ascending: false })
+      .range(from, from + step - 1);
+    if (error || !data || data.length === 0) break;
+    brosurList.push(...data);
+    if (data.length < step) break;
+    from += step;
+  }
 
-  const sortedBrosurList = sortBrosursByFolderMode(brosurList || [], sortMode);
+  const sortedBrosurList = sortBrosursByFolderMode(brosurList, sortMode);
 
   return (
     <KoleksiDetailClient 

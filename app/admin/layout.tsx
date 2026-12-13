@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { headers } from 'next/headers';
 import { createClient } from '@/utils/supabase/server';
 import { resolveServerUserAccess } from '@/utils/supabase/authRoleServer';
 import AdminSidebar from './components/AdminSidebar';
@@ -11,14 +12,27 @@ export default async function AdminLayout({
   children: React.ReactNode;
 }) {
   const supabase = await createClient();
+  const reqHeaders = await headers();
+  const verifiedRole = reqHeaders.get('x-verified-user-role');
+  const verifiedActive = reqHeaders.get('x-verified-user-active');
+  const verifiedEmail = reqHeaders.get('x-verified-user-email');
 
-  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  let userEmail = verifiedEmail || '';
+  let role = verifiedRole;
+  let isActive = verifiedActive === 'true';
 
-  if (authError || !user) {
-    redirect('/login');
+  if (!verifiedRole || !verifiedActive) {
+    const { data: { user }, error: authError } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      redirect('/login');
+    }
+
+    const access = await resolveServerUserAccess(user);
+    role = access.role;
+    isActive = access.isActive;
+    userEmail = user.email || '';
   }
-
-  const { role, isActive } = await resolveServerUserAccess(user);
 
   // Role superadmin aktif diarahkan ke konsol /dashboard
   if (isActive && role === 'superadmin') {
@@ -65,7 +79,7 @@ export default async function AdminLayout({
 
       {/* Canvas Area Bersih / Seamless Gemini style */}
       <div className="flex-1 w-full h-full overflow-hidden flex flex-col min-w-0 bg-white">
-        <AdminHeader email={user.email} role="admin" />
+        <AdminHeader email={userEmail} role="admin" />
         <main className="flex-1 overflow-x-hidden flex flex-col custom-scrollbar p-4 sm:p-6 md:p-8 lg:p-10 overflow-y-auto">
           {children}
         </main>

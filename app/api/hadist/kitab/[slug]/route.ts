@@ -266,158 +266,160 @@ async function handleQuranKitabDetail(request: NextRequest, fresh: boolean) {
 async function handleStandardKitabDetail(request: NextRequest, slugStr: string, fresh: boolean) {
   const supabase = createAdminClient();
   const { searchParams } = new URL(request.url);
-  const search = (searchParams.get('search') || '').trim().toLowerCase();
+  const search = (searchParams.get('search') || '').trim();
   const juzFilter = searchParams.get('juz')?.trim() || '';
   const kelompokFilter = searchParams.get('kelompok_id')?.trim() || '';
+  const isFast = searchParams.get('fast') === '1';
   const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
   const limit = Math.min(100, Math.max(5, parseInt(searchParams.get('limit') || '20', 10) || 20));
+  const startIdx = (page - 1) * limit;
 
   const catalogMatch = KITAB_CATALOG.find((k) => k.id === slugStr);
+  const tisahSlugs = KITAB_CATALOG.filter((k) => k.isKutubutTisah).map((k) => k.id);
 
-  // Coba jalur cepat kolom terindeks `kitab_slug`
-  let allMatchedItems: any[] | null = null;
-  const cachedKey = `api:hadist:kitab_items:${slugStr}`;
+  const applyKitabFilter = (q: any) => {
+    if (slugStr === 'lainnya') {
+      return q.not('kitab_slug', 'in', `(${['al-quran', ...tisahSlugs].join(',')})`);
+    }
+    return q.eq('kitab_slug', slugStr);
+  };
 
-  allMatchedItems = await getOrSetCachedValue(
-    cachedKey,
-    60 * 1000,
-    async () => {
-      // Coba filter SQL kitab_slug terlebih dulu
-      const probe = await supabase
-        .from('hadist_brosur')
-        .select('id')
-        .eq('kitab_slug', slugStr)
-        .limit(1);
-
-      const useSlugCol = !probe.error;
-      const rows: any[] = [];
-      let from = 0;
-      const pageSize = 1000;
-
-      while (true) {
-        let q = supabase
-          .from('hadist_brosur')
-          .select(
-            `
-            id,
-            kelompok_id,
-            brosur_id,
-            kutipan_arab,
-            terjemahan,
-            perawi_sumber,
-            rawi_kitab,
-            juz,
-            halaman,
-            no_hadist,
-            rawi_teratas,
-            status_hadist,
-            sumber_jenis,
-            nama_surat,
-            no_ayat,
-            catatan,
-            created_at,
-            kelompok_hadist(id, nama_kelompok, warna_badge)
-          `
-          );
-
-        if (useSlugCol) {
-          if (slugStr === 'lainnya') {
-            const tisahSlugs = KITAB_CATALOG.filter((k) => k.isKutubutTisah).map((k) => k.id);
-            q = q.not('kitab_slug', 'in', `(${['al-quran', ...tisahSlugs].join(',')})`);
-          } else {
-            q = q.eq('kitab_slug', slugStr);
-          }
-        }
-
-        const { data, error } = await q.order('id', { ascending: true }).range(from, from + pageSize - 1);
-        if (error || !data || data.length === 0) break;
-
-        if (useSlugCol) {
-          rows.push(...data);
-        } else {
-          for (const it of data as any[]) {
-            const resolved = resolveKitabFromRawi(
-              it.rawi_kitab,
-              it.sumber_jenis,
-              it.perawi_sumber,
-              it.nama_surat
-            );
-            if (slugStr === 'lainnya') {
-              if (!resolved.isKutubutTisah && !resolved.isQuran) rows.push(it);
-            } else if (resolved.slug === slugStr) {
-              rows.push(it);
-            }
-          }
-        }
-
-        if (data.length < pageSize) break;
-        from += pageSize;
-      }
-
-      const bMap = await fetchBrosurMapForIds(
-        supabase,
-        rows.map((r) => r.brosur_id)
-      );
-
-      return rows.map((it) => ({
-        ...it,
-        brosur: bMap.get(it.brosur_id) || null,
-        _takhrij: extractTakhrijNumbers(it),
-      }));
-    },
-    fresh
+  // 1. Query terpaginasi langsung di PostgreSQL (1 query, tanpa menarik seluruh ribuan baris)
+  let mainQuery = applyKitabFilter(
+    supabase.from('hadist_brosur').select(
+      `
+      id,
+      kelompok_id,
+      brosur_id,
+      kutipan_arab,
+      terjemahan,
+      perawi_sumber,
+      rawi_kitab,
+      juz,
+      halaman,
+      no_hadist,
+      juz_num,
+      halaman_num,
+      no_hadist_num,
+      rawi_teratas,
+      status_hadist,
+      sumber_jenis,
+      nama_surat,
+      no_ayat,
+      catatan,
+      created_at,
+      kelompok_hadist(id, nama_kelompok, warna_badge)
+    `,
+      { count: 'exact' }
+    )
   );
 
-  // Urutkan ketat: Juz -> Halaman -> No. Hadist -> Terjemahan
-  const MAX = 9999999;
-  const availableJuzSet = new Set<number>();
-  for (const it of allMatchedItems) {
-    if (it._takhrij?.juz) availableJuzSet.add(it._takhrij.juz);
+  if (juzFilter) {
+    const juzNum = parseInt(juzFilter, 10);
+    if (!isNaN(juzNum)) {
+      mainQuery = mainQuery.eq('juz_num', juzNum);
+    }
   }
-  const availableJuz = Array.from(availableJuzSet).sort((a, b) => a - b);
-
-  // Build unique related brosurs untuk fitur Reverse DeepSeek
-  const bMapFromItems = new Map<string, any>();
-  for (const it of allMatchedItems) {
-    if (it.brosur_id && it.brosur) bMapFromItems.set(it.brosur_id, it.brosur);
+  if (kelompokFilter === 'none') {
+    mainQuery = mainQuery.is('kelompok_id', null);
+  } else if (kelompokFilter && kelompokFilter !== 'all') {
+    mainQuery = mainQuery.eq('kelompok_id', kelompokFilter);
   }
-  const relatedBrosurs = buildRelatedBrosursList(allMatchedItems, bMapFromItems);
-
-  const filtered = allMatchedItems
-    .filter((item) => {
-      if (juzFilter && String(item._takhrij?.juz || '') !== juzFilter) return false;
-      if (kelompokFilter === 'none' && item.kelompok_id) return false;
-      if (kelompokFilter && kelompokFilter !== 'all' && kelompokFilter !== 'none') {
-        if (item.kelompok_id !== kelompokFilter) return false;
-      }
-      if (!search) return true;
-      const t = item._takhrij || {};
-      return (
-        (item.kutipan_arab || '').toLowerCase().includes(search) ||
-        (item.terjemahan || '').toLowerCase().includes(search) ||
-        (item.perawi_sumber || '').toLowerCase().includes(search) ||
-        (item.rawi_teratas || '').toLowerCase().includes(search) ||
-        (item.brosur?.judul || '').toLowerCase().includes(search) ||
-        String(t.juz || '').includes(search) ||
-        String(t.hal || '').includes(search) ||
-        String(t.no || '').includes(search)
+  if (search) {
+    const safeSearch = search.replace(/[,()]/g, ' ').trim();
+    if (safeSearch) {
+      mainQuery = mainQuery.or(
+        `terjemahan.ilike.%${safeSearch}%,kutipan_arab.ilike.%${safeSearch}%,perawi_sumber.ilike.%${safeSearch}%,rawi_teratas.ilike.%${safeSearch}%`
       );
-    })
-    .sort((a, b) => {
-      const ta = a._takhrij || { juz: null, hal: null, no: null };
-      const tb = b._takhrij || { juz: null, hal: null, no: null };
-      const jDiff = (ta.juz ?? MAX) - (tb.juz ?? MAX);
-      if (jDiff !== 0) return jDiff;
-      const hDiff = (ta.hal ?? MAX) - (tb.hal ?? MAX);
-      if (hDiff !== 0) return hDiff;
-      const nDiff = (ta.no ?? MAX) - (tb.no ?? MAX);
-      if (nDiff !== 0) return nDiff;
-      return (a.terjemahan || '').localeCompare(b.terjemahan || '');
-    });
+    }
+  }
 
-  const total = filtered.length;
-  const startIdx = (page - 1) * limit;
-  const pagedItems = filtered.slice(startIdx, startIdx + limit);
+  const [pagedRes, metaRes] = await Promise.all([
+    mainQuery
+      .order('juz_num', { ascending: true, nullsFirst: false })
+      .order('halaman_num', { ascending: true, nullsFirst: false })
+      .order('no_hadist_num', { ascending: true, nullsFirst: false })
+      .order('id', { ascending: true })
+      .range(startIdx, startIdx + limit - 1),
+    getOrSetCachedValue(
+      `api:hadist:kitab_meta:${slugStr}:v2`,
+      10 * 60 * 1000,
+      async () => {
+        const juzSet = new Set<number>();
+        let totalAll = 0;
+        let from = 0;
+        const pageSize = 1000;
+        while (true) {
+          const { data, count } = await applyKitabFilter(
+            supabase.from('hadist_brosur').select('juz_num', { count: from === 0 ? 'exact' : undefined })
+          )
+            .order('id', { ascending: true })
+            .range(from, from + pageSize - 1);
+          if (from === 0 && typeof count === 'number') totalAll = count;
+          if (!data || data.length === 0) break;
+          for (const r of data as any[]) {
+            if (typeof r.juz_num === 'number' && r.juz_num > 0) juzSet.add(r.juz_num);
+          }
+          if (data.length < pageSize) break;
+          from += pageSize;
+        }
+        return {
+          totalAllInKitab: totalAll,
+          availableJuz: Array.from(juzSet).sort((a, b) => a - b),
+        };
+      },
+      fresh
+    ),
+  ]);
+
+  if (pagedRes.error) {
+    throw new Error(pagedRes.error.message);
+  }
+
+  const rawRows = (pagedRes.data || []) as any[];
+  const total = typeof pagedRes.count === 'number' ? pagedRes.count : rawRows.length;
+
+  // 2. Ambil data brosur hanya untuk baris yang tampil di halaman aktif (1 query)
+  const pageBrosurIds = rawRows.map((r) => r.brosur_id).filter(Boolean);
+  const pageBrosurMap = await fetchBrosurMapForIds(supabase, pageBrosurIds);
+
+  const pagedItems = rawRows.map((it) => ({
+    ...it,
+    brosur: pageBrosurMap.get(it.brosur_id) || null,
+    _takhrij: extractTakhrijNumbers(it),
+  }));
+
+  // 3. Jika bukan mode fast=1, ambil related_brosurs (di-cache 10 menit)
+  let relatedBrosurs: RelatedBrosurSummary[] = [];
+  if (!isFast) {
+    relatedBrosurs = await getOrSetCachedValue(
+      `api:hadist:kitab_related_brosurs:${slugStr}:v2`,
+      10 * 60 * 1000,
+      async () => {
+        const bIds: any[] = [];
+        let from = 0;
+        const pageSize = 1000;
+        while (true) {
+          const { data } = await applyKitabFilter(
+            supabase.from('hadist_brosur').select('brosur_id')
+          )
+            .not('brosur_id', 'is', null)
+            .order('id', { ascending: true })
+            .range(from, from + pageSize - 1);
+          if (!data || data.length === 0) break;
+          bIds.push(...data);
+          if (data.length < pageSize) break;
+          from += pageSize;
+        }
+        const bMap = await fetchBrosurMapForIds(
+          supabase,
+          bIds.map((r) => r.brosur_id)
+        );
+        return buildRelatedBrosursList(bIds, bMap);
+      },
+      fresh
+    );
+  }
 
   const fallbackMeta =
     slugStr === 'lainnya'
@@ -426,7 +428,7 @@ async function handleStandardKitabDetail(request: NextRequest, slugStr: string, 
         ? { nama: 'Sumber Tidak Dikenal', title: 'Belum Teridentifikasi Kitabnya' }
         : {
             nama:
-              allMatchedItems[0]?.rawi_kitab ||
+              pagedItems[0]?.rawi_kitab ||
               slugStr.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
             title: `Koleksi Hadits ${slugStr.replace(/-/g, ' ')}`,
           };
@@ -437,8 +439,8 @@ async function handleStandardKitabDetail(request: NextRequest, slugStr: string, 
       isQuran: false,
       kitab: catalogMatch || { slug: slugStr, ...fallbackMeta },
       items: pagedItems,
-      totalAllInKitab: allMatchedItems.length,
-      availableJuz,
+      totalAllInKitab: metaRes.totalAllInKitab,
+      availableJuz: metaRes.availableJuz,
       related_brosurs: relatedBrosurs,
       pagination: {
         page,
@@ -451,13 +453,32 @@ async function handleStandardKitabDetail(request: NextRequest, slugStr: string, 
   );
 }
 
+const KITAB_SLUG_ALIASES: Record<string, string> = {
+  'shahih-bukhari': 'bukhari',
+  'shahih-muslim': 'muslim',
+  'sunan-abu-daud': 'abu-daud',
+  'sunan-abu-dawud': 'abu-daud',
+  'sunan-tirmidzi': 'tirmidzi',
+  'sunan-at-tirmidzi': 'tirmidzi',
+  'sunan-nasai': 'nasai',
+  'sunan-an-nasai': 'nasai',
+  'sunan-ibnu-majah': 'ibnu-majah',
+  'musnad-ahmad': 'ahmad',
+  'muwatha-malik': 'malik',
+  'muwaththa-malik': 'malik',
+  'al-muwaththa-imam-malik': 'malik',
+  'sunan-darimi': 'darimi',
+  'sunan-ad-darimi': 'darimi',
+};
+
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ slug: string }> }
 ) {
   try {
     const { slug } = await context.params;
-    const slugStr = decodeURIComponent(String(slug || '')).toLowerCase().trim();
+    const rawSlug = decodeURIComponent(String(slug || '')).toLowerCase().trim();
+    const slugStr = KITAB_SLUG_ALIASES[rawSlug] || rawSlug;
     const { searchParams } = new URL(request.url);
     const fresh = searchParams.get('fresh') === '1';
 

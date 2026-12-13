@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { createClient } from '@/utils/supabase/client';
 import { Loader2, ArrowLeft, Save, FolderArchive, BellRing } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { buildBrosurSlug } from '@/utils/slug';
 
 function CreateBrosurForm() {
   const [judul, setJudul] = useState('');
@@ -19,7 +20,7 @@ function CreateBrosurForm() {
   const [errorMsg, setErrorMsg] = useState('');
   
   const router = useRouter();
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   
   const searchParams = useSearchParams();
   const pdfFile = searchParams?.get('pdf');
@@ -38,8 +39,7 @@ function CreateBrosurForm() {
       const parsedJudul = baseName.replace(/[-_]/g, ' ');
       setJudul(parsedJudul);
       
-      const cleanJudul = parsedJudul.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
-      setSlug(`BAP-(Brosur-Ahad-Pagi)-${initialTahun}-${cleanJudul}`);
+      setSlug(buildBrosurSlug(parsedJudul));
       
       const { data: publicUrlData } = supabase.storage.from('chm-uploads').getPublicUrl(pdfFile);
       setKonten('Sedang memparsing teks dari PDF... Mohon tunggu.');
@@ -77,15 +77,11 @@ function CreateBrosurForm() {
     fetchFolders();
   }, [supabase]);
 
-  // Auto-generate slug dari judul
+  // Auto-generate slug bersih dari judul
   const handleJudulChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = e.target.value;
     setJudul(val);
-    
-    // Format slug: BAP-(Brosur-Ahad-Pagi)-[tahun]-[judul]
-    const cleanJudul = val.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
-    const currentYear = tahun || new Date().getFullYear();
-    setSlug(`BAP-(Brosur-Ahad-Pagi)-${currentYear}-${cleanJudul}`);
+    setSlug(buildBrosurSlug(val));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {

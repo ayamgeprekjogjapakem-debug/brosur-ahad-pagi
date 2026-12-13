@@ -29,6 +29,7 @@ import {
 import HeaderUserDropdown from '@/app/components/HeaderUserDropdown';
 import { buildBrosurPublicHref } from '@/utils/temaSlugHelper';
 import { fuzzyScoreText, isFuzzyWordMatch, normalizeFuzzyText } from '@/utils/fuzzySearch';
+import { showSnackbar } from '@/utils/snackbar';
 
 const MIN_QURAN_SIDEBAR_WIDTH = 240;
 const MAX_QURAN_SIDEBAR_WIDTH = 420;
@@ -87,6 +88,12 @@ export default function QuranPage() {
   const [showArabic, setShowArabic] = useState<boolean>(true);
   const [translationFontLevel, setTranslationFontLevel] = useState<number>(3);
   const [showTranslation, setShowTranslation] = useState<boolean>(true);
+  const [showWordByWord, setShowWordByWord] = useState<boolean>(false);
+  const [showWordTranslit, setShowWordTranslit] = useState<boolean>(true);
+  const [wordByWordMap, setWordByWordMap] = useState<
+    Record<number, Array<{ position: number; arab: string; transliteration: string; translation: string }>>
+  >({});
+  const [loadingWords, setLoadingWords] = useState<boolean>(false);
 
   // Popup Preview Note Brosur sebelum navigasi & Catatan Kaki Kemenag
   const [activeNotePopup, setActiveNotePopup] = useState<{ note: any; ayatLabel: string } | null>(null);
@@ -132,6 +139,8 @@ export default function QuranPage() {
           if (typeof parsed.translationFontLevel === 'number') setTranslationFontLevel(parsed.translationFontLevel);
           if (typeof parsed.showTranslation === 'boolean') setShowTranslation(parsed.showTranslation);
           if (typeof parsed.showLatin === 'boolean') setShowLatin(parsed.showLatin);
+          if (typeof parsed.showWordByWord === 'boolean') setShowWordByWord(parsed.showWordByWord);
+          if (typeof parsed.showWordTranslit === 'boolean') setShowWordTranslit(parsed.showWordTranslit);
         } catch {}
       }
       const sp = new URLSearchParams(window.location.search);
@@ -153,10 +162,12 @@ export default function QuranPage() {
           translationFontLevel,
           showTranslation,
           showLatin,
+          showWordByWord,
+          showWordTranslit,
         })
       );
     } catch {}
-  }, [arabicFontStyle, arabicFontLevel, showArabic, translationFontLevel, showTranslation, showLatin]);
+  }, [arabicFontStyle, arabicFontLevel, showArabic, translationFontLevel, showTranslation, showLatin, showWordByWord, showWordTranslit]);
 
   const arabicFontPx = 18 + arabicFontLevel * 3;
   const translationFontPx = 11 + translationFontLevel * 1.5;
@@ -174,6 +185,12 @@ export default function QuranPage() {
     setTranslationFontLevel(3);
     setShowTranslation(true);
     setShowLatin(false);
+    showSnackbar({
+      title: 'Pengaturan Direset',
+      message: 'Tampilan Arabic & Terjemahan dikembalikan ke default.',
+      variant: 'info',
+      durationMs: 2500,
+    });
   };
 
   useEffect(() => {
@@ -270,6 +287,26 @@ export default function QuranPage() {
       active = false;
     };
   }, [selectedSurahId]);
+
+  useEffect(() => {
+    if (!selectedSurahId || !showWordByWord) return;
+    let active = true;
+    setLoadingWords(true);
+    fetch(`/api/quran/words?surah_id=${selectedSurahId}&page=${page}&per_page=50`)
+      .then((r) => r.json())
+      .then((json) => {
+        if (active && json?.success && json?.words) {
+          setWordByWordMap(json.words);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingWords(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedSurahId, page, showWordByWord]);
 
   const handleOpenFootnote = async (fnId: string, fnNum: string, ayatLabel: string) => {
     const cached = footnoteTextCache[fnId];
@@ -401,11 +438,21 @@ export default function QuranPage() {
     try {
       await navigator.clipboard.writeText(finalText);
       setCopiedKey(itemKey);
+      showSnackbar({
+        title: 'Ayat Tersalin',
+        message: `${data.reference || 'Al-Qur\'an'} (${activeMode === 'all' ? 'Semuanya' : activeMode === 'arabic' ? 'Hanya Arabic' : 'Artinya Saja'}) — Pustaka MTA`,
+        variant: 'success',
+        durationMs: 2500,
+      });
       setTimeout(() => {
         setCopiedKey((prev) => (prev === itemKey ? null : prev));
       }, 2000);
     } catch {
-      alert('Gagal menyalin ke clipboard.');
+      showSnackbar({
+        title: 'Gagal Menyalin',
+        message: 'Tidak dapat mengakses clipboard browser.',
+        variant: 'error',
+      });
     }
   };
 
@@ -1101,6 +1148,27 @@ export default function QuranPage() {
                 >
                   {showLatin ? 'Latin: Aktif' : 'Tampilkan Latin'}
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !showWordByWord;
+                    setShowWordByWord(next);
+                    showSnackbar({
+                      title: next ? 'Mode Ayat Per Kata Aktif' : 'Mode Ayat Per Kata Nonaktif',
+                      message: next ? 'Menampilkan arti & transliterasi per kata Arab.' : 'Kembali ke tampilan ayat standar.',
+                      variant: 'info',
+                      durationMs: 2500,
+                    });
+                  }}
+                  className={`px-3.5 py-1.5 rounded-full border text-xs font-semibold transition cursor-pointer ${
+                    showWordByWord
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  {showWordByWord ? 'Per Kata: Aktif ✓' : 'Ayat Per Kata'}
+                </button>
               </div>
 
               <div className="relative max-w-xl mx-auto">
@@ -1260,19 +1328,60 @@ export default function QuranPage() {
                         </div>
                       </div>
 
-                      {/* Arabic Text */}
+                      {/* Arabic Text (atau Word-by-Word Per Kata jika aktif) */}
                       {showArabic && ayat.teks_arab && (
-                        <p
-                          dir="rtl"
-                          style={{
-                            fontSize: `${arabicFontPx}px`,
-                            lineHeight: 2.15,
-                            fontFamily: arabicFontFamilyCss,
-                          }}
-                          className="text-right text-slate-900"
-                        >
-                          {ayat.teks_arab}
-                        </p>
+                        showWordByWord && Array.isArray(wordByWordMap[Number(ayat.nomor_ayat)]) && wordByWordMap[Number(ayat.nomor_ayat)].length > 0 ? (
+                          <div className="flex flex-wrap flex-row-reverse gap-2.5 pt-1">
+                            {wordByWordMap[Number(ayat.nomor_ayat)].map((w) => (
+                              <div
+                                key={`${ayat.nomor_ayat}-${w.position}`}
+                                className="px-3 py-2 rounded-xl bg-slate-50/90 hover:bg-emerald-50/60 border border-slate-200/70 hover:border-emerald-200 transition text-center min-w-[76px] max-w-[160px]"
+                              >
+                                <p
+                                  dir="rtl"
+                                  style={{
+                                    fontSize: `${Math.max(18, arabicFontPx - 2)}px`,
+                                    lineHeight: 1.9,
+                                    fontFamily: arabicFontFamilyCss,
+                                  }}
+                                  className="text-slate-900"
+                                >
+                                  {w.arab}
+                                </p>
+                                {showWordTranslit && w.transliteration && (
+                                  <p className="text-[10px] italic text-emerald-700 mt-0.5 truncate">
+                                    {w.transliteration}
+                                  </p>
+                                )}
+                                {w.translation && (
+                                  <p className="text-[11px] text-slate-600 font-medium leading-snug mt-0.5">
+                                    {w.translation}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div>
+                            {showWordByWord && loadingWords && (
+                              <p className="text-[11px] text-emerald-700 mb-1 flex items-center justify-end gap-1.5">
+                                <Loader2 size={11} className="animate-spin" />
+                                <span>Memuat arti per kata...</span>
+                              </p>
+                            )}
+                            <p
+                              dir="rtl"
+                              style={{
+                                fontSize: `${arabicFontPx}px`,
+                                lineHeight: 2.15,
+                                fontFamily: arabicFontFamilyCss,
+                              }}
+                              className="text-right text-slate-900"
+                            >
+                              {ayat.teks_arab}
+                            </p>
+                          </div>
+                        )
                       )}
 
                       {/* Optional Latin */}
@@ -1491,6 +1600,42 @@ export default function QuranPage() {
                 </div>
               ) : (
                 <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-700">Tampilkan Arti Per Kata</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowWordByWord((v) => !v)}
+                      className={`w-10 h-6 rounded-full transition p-0.5 cursor-pointer ${
+                        showWordByWord ? 'bg-emerald-600' : 'bg-slate-300'
+                      }`}
+                    >
+                      <div
+                        className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                          showWordByWord ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {showWordByWord && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700">Transliterasi Per Kata</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowWordTranslit((v) => !v)}
+                        className={`w-10 h-6 rounded-full transition p-0.5 cursor-pointer ${
+                          showWordTranslit ? 'bg-emerald-600' : 'bg-slate-300'
+                        }`}
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                            showWordTranslit ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-700">Tampilkan Terjemahan</span>
                     <button
