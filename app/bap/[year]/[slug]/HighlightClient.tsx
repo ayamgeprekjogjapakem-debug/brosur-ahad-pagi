@@ -319,7 +319,12 @@ export default function HighlightClient({ brosur }: { brosur: BrosurData }) {
           '--arabic-font-size': `${arabicFontSize}px`,
           '--arabic-font-family': arabicFontFamily === 'amiri' ? "var(--font-amiri), serif" : "var(--font-scheherazade), var(--font-amiri), serif",
         } as React.CSSProperties}
-        dangerouslySetInnerHTML={{ __html: brosur.konten.replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '').replace(/html,body\s*\{[\s\S]*?\}/gi, '') }}
+        dangerouslySetInnerHTML={{
+          __html: brosur.konten
+            .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, '')
+            .replace(/html,body\s*\{[\s\S]*?\}/gi, '')
+            .replace(/<img[^>]+src=["'][^"']*other_file\/[^"']*["'][^>]*>/gi, ''),
+        }}
       />
     </div>
   );

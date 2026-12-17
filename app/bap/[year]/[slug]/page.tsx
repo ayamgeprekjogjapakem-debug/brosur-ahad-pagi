@@ -1,19 +1,23 @@
-import React from 'react';
+import React, { cache } from 'react';
 import { AlignLeft, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import HighlightClient from './HighlightClient';
 import SettingsPopover from './SettingsPopover';
 import HeaderBar from './HeaderBar';
-import { createClient } from '@/utils/supabase/server';
+import { createAdminClient } from '@/utils/supabase/admin';
 import { findBrosurBySlugAndYear } from '@/utils/brosurLookup';
 
-export const dynamic = 'force-dynamic';
+export const revalidate = 300;
+
+const getCachedBrosur = cache(async (slug: string, year: string) => {
+  return findBrosurBySlugAndYear(slug, year, '*');
+});
 
 import { Metadata } from 'next';
 
 export async function generateMetadata({ params }: { params: Promise<{ year: string; slug: string }> }): Promise<Metadata> {
   const resolvedParams = await params;
-  const brosur = await findBrosurBySlugAndYear(resolvedParams.slug, resolvedParams.year, 'judul, slug');
+  const brosur = await getCachedBrosur(resolvedParams.slug, resolvedParams.year);
 
   if (!brosur) {
     return {
@@ -34,23 +38,11 @@ export async function generateMetadata({ params }: { params: Promise<{ year: str
 export default async function BrosurPage({ params }: { params: Promise<{ year: string; slug: string }> }) {
   const resolvedParams = await params;
   const slug = decodeURIComponent(resolvedParams.slug);
-  const supabase = await createClient();
 
-  const brosur = await findBrosurBySlugAndYear(resolvedParams.slug, resolvedParams.year, '*');
+  const brosur = await getCachedBrosur(resolvedParams.slug, resolvedParams.year);
 
-  let brosurList: any[] = [];
-  let folderSlug = '';
-  
-  if (brosur && brosur.folder_id) {
-    // Info folder tidak lagi dibutuhkan di halaman ini
-  }
-    
-  console.log("URL DIBUKA:", resolvedParams.slug);
-  console.log("DECODED SLUG:", slug);
-  console.log("HASIL DB:", brosur ? "KETEMU: " + brosur.judul : "TIDAK KETEMU");
-  
   if (!brosur) {
-    // Debugging: ambil beberapa slug dari database untuk dicocokkan
+    const supabase = createAdminClient();
     const { data: allBrosurs } = await supabase.from('brosur').select('slug').limit(5);
     
     return (

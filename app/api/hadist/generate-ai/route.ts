@@ -693,14 +693,14 @@ ATURAN KETAT:
         no_ayat: isQuran ? parsedNoAyat : null,
         kutipan_arab: arab,
         kutipan_arab_gundul: arab ? stripArabicHarakat(arab) : '',
-        terjemahan: terjemah,
+        terjemahan: terjemah ? terjemah.replace(/\$1/g, ':') : terjemah,
         rawi_kitab: rawiKitab,
         juz: (it.juz || '').toString().trim() || null,
         halaman: (it.halaman || '').toString().trim() || null,
         no_hadist: (it.no_hadist || '').toString().trim() || null,
         rawi_teratas: (it.rawi_teratas || '').toString().trim() || null,
-        perawi_sumber: (it.perawi_sumber || '').toString().trim() || null,
-        catatan: (it.catatan || '').toString().trim() || null,
+        perawi_sumber: (it.perawi_sumber || '').toString().replace(/\$1/g, ':').trim() || null,
+        catatan: (it.catatan || '').toString().replace(/\$1/g, ':').trim() || null,
         status_hadist: status_hadist || 'terverifikasi',
       });
     }

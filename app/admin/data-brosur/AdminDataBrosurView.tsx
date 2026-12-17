@@ -2242,9 +2242,13 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
                           </td>
                           <td className="py-3 px-3">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-slate-900 group-hover:text-emerald-700 transition">
+                              <Link
+                                href={`/admin/data-brosur/kategori/tahun/${encodeURIComponent(year)}`}
+                                prefetch={false}
+                                className="font-bold text-slate-900 hover:text-emerald-700 hover:underline transition"
+                              >
                                 {isNumericYear ? `Tahun ${year}` : year}
-                              </span>
+                              </Link>
                               <Link
                                 href={`/bap/${catSlug}`}
                                 prefetch={false}
@@ -2344,20 +2348,15 @@ export default function AdminDataBrosurView({ initialTab = 'brosur' }: AdminData
                           </td>
                           <td className="py-3 pl-3 pr-4 text-right whitespace-nowrap">
                             <div className="inline-flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setFilterTahun(year);
-                                  setFilterFolder('');
-                                  setActiveTab('brosur');
-                                  setCurrentPage(1);
-                                  router.push(`/admin/data-brosur?tahun=${encodeURIComponent(year)}`);
-                                }}
-                                className="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-emerald-700 transition cursor-pointer"
-                                title={`Lihat ${count} brosur di ${year}`}
+                              <Link
+                                href={`/admin/data-brosur/kategori/tahun/${encodeURIComponent(year)}`}
+                                prefetch={false}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 text-[11px] font-bold transition"
+                                title={`Buka detail tabular & perbandingan parsing ${year}`}
                               >
-                                <Eye size={13} />
-                              </button>
+                                <Eye size={12} />
+                                <span>Detail</span>
+                              </Link>
 
                               {count > 0 && (
                                 <button
